@@ -5,13 +5,6 @@ description: "OpenBao: dev environment, testing, troubleshooting, runtime behavi
 
 # OpenBao Development
 
-## Tools
-
-- **runagent** — `go run github.com/tsaarni/runagent/cmd/runagent@latest` — background process manager
-- **raft-inspector** — `go run github.com/tsaarni/raft-inspector@latest` — raft storage inspector
-- **echoclient** — `github.com/tsaarni/echoclient` — Go SDK for load testing
-- **httpie** — `http` — manual HTTP requests, http://httpie.io/
-
 ## Build and Run
 
 Quick setup without compiling: dev server with fixed root token:
@@ -29,6 +22,7 @@ make   # binary in bin/bao
 Create configuration file and data directories:
 
 ```bash
+TMP_DATA=$(mktemp -d)
 mkdir -p ${TMP_DATA}/node1/data
 cat > ${TMP_DATA}/node1/config.hcl <<EOF
 storage "raft" { path = "${TMP_DATA}/node1/data" }
@@ -51,11 +45,9 @@ bin/bao operator unseal $(jq -r '.unseal_keys_b64[0]' ${TMP_DATA}/init.json)
 # Use with bao CLI
 export BAO_TOKEN=$(jq -r '.root_token' ${TMP_DATA}/init.json)
 bin/bao secrets enable -path=secret kv
-
-# Use with httpie
-http http://127.0.0.1:8200/v1/sys/mounts X-Vault-Token:$(jq -r '.root_token' ${TMP_DATA}/init.json)
 ```
 
+Raft data files and inspecting them with raft-inspector: [references/raft-storage.md](./references/raft-storage.md).
 
 ## Run Tests
 
@@ -63,207 +55,110 @@ http http://127.0.0.1:8200/v1/sys/mounts X-Vault-Token:$(jq -r '.root_token' ${T
 make test TEST=./path/to/pkg TESTARGS="-v"    # run specific tests
 ```
 
-## Configure VSCode Debug
+## Debugging
 
-VSCode debug: `program: "${workspaceFolder}"`, args: `["server", "-dev", "-dev-root-token-id=root", "-log-level=debug"]`.
+Debug and profile with the [go-debugging skill](../go-debugging/SKILL.md): headless Delve driven from `pysess`, pprof, execution trace. OpenBao specifics:
 
-### Integrated Storage (Raft) Internals
+- Build without optimizations so locals and inlined functions stay visible: `go build -gcflags="all=-N -l" -o bin/bao .`
+- Start the server under Delve with runagent, e.g. `runagent run -n dlv-bao -- dlv exec bin/bao --headless --listen=127.0.0.1:2345 --api-version=2 --accept-multiclient -- server -dev -dev-root-token-id=root`, or `dlv attach` to a running server.
+- A running server serves pprof under `/v1/sys/pprof/` (root token or `sudo`); no rebuild or restart needed. From the driver session: `open("cpu.pb.gz", "wb").write(bao.get("sys/pprof/profile", {"seconds": 30}).expect(200).content)`, stacks with `print(bao.get("sys/pprof/goroutine", {"debug": 1}).text)`.
 
-Following files are created in `${TMP_DATA}/node1/data` when using Raft storage:
-* `vault.db` — FSM state (secrets, config, leases)
-* `raft/raft.db` — Raft log
+VS Code: `program: "${workspaceFolder}"`, args: `["server", "-dev", "-dev-root-token-id=root", "-log-level=debug"]`.
 
-Use `raft-inspector` to inspect both files:
+## Load Testing
 
-```bash
-go run github.com/tsaarni/raft-inspector@latest <subcommand> --data-dir ${TMP_DATA}/node1/data
-```
-
-Subcommands:
-- `status` — health overview: term, log index range, applied index, bbolt stats, free pages.
-- `log [range]` — list/inspect log entries. Range: `5`, `100..110`, `~10`, `2024-06-01..`.
-- `log --stats` — operation distribution and hot keys.
-- `fsm` — inspect vault.db data bucket. Use `--prefix` to filter keys.
-- `snapshot <file>` — inspect external snapshot archive.
-
-Key flags:
-- `--data-dir PATH` — data directory (expects `raft/raft.db` and `vault.db`)
-- `--unseal-key-file ${TMP_DATA}/init.json` — decrypt values
-- `--prefix PREFIX` — filter keys (fsm/snapshot)
-- `--max-value-length N` — truncate decrypted values (default 256, 0=unlimited)
-
-See source code for more details
-
-- Local copy `~/work/raft-inspector/`
-- GitHub https://github.com/tsaarni/raft-inspector
-
-
-## Load Testing with Echoclient Go SDK
-
-Example: write KV secrets at 200 rps with 10 workers:
-
-```go
-import (
-    "github.com/tsaarni/echoclient/client"
-    "github.com/tsaarni/echoclient/metrics"
-    "github.com/tsaarni/echoclient/worker"
-)
-
-httpClient := client.NewMeasuringHTTPClient()
-
-var counter atomic.Int64
-pool := worker.NewWorkerPool(
-    func(ctx context.Context, _ *worker.WorkerPool) error {
-        i := counter.Add(1)
-        body := bytes.NewReader([]byte(`{"data":{"value":"test"}}`))
-        req, _ := http.NewRequestWithContext(ctx, "POST", fmt.Sprintf("http://127.0.0.1:8200/v1/secret/data/key-%d", i), body)
-        req.Header.Set("X-Vault-Token", token) // root_token from init.json
-        resp, err := httpClient.Do(req)
-        if err == nil { io.Copy(io.Discard, resp.Body); resp.Body.Close() }
-        return err
-    },
-    worker.WithConcurrency(10),
-    worker.WithRateLimit(200, 200),
-    worker.WithRepetitions(1000),
-)
-pool.Launch()
-pool.Wait()
-metrics.DumpMetricsJSON(os.Stdout)
-```
-
-See source code for more details
-
-- Local copy `~/work/echoclient/`
-- GitHub https://github.com/tsaarni/echoclient
-
+Load testing with the echoclient Go SDK: [references/load-testing.md](./references/load-testing.md).
 
 ## OpenBao REST API Reference
 
-- `website/content/api-docs/` — full API reference (`.mdx` files with method, path, parameters, examples)
-  - `secret/kv/` — KV v1 and v2
-  - `secret/transit.mdx` — Transit encrypt/decrypt/sign
-  - `secret/pki.mdx` — PKI certificates
-  - `auth/` — auth methods (cert, ldap, jwt, approle, userpass, etc.)
-  - `system/` — sys endpoints (init, unseal, mounts, health, leases, storage/raft)
+### Python driver (pysess)
+
+Talk to OpenBao / Vault from a `pysess` session (see the [pysess skill](../pysess/SKILL.md)) with [scripts/bao_driver.py](./scripts/bao_driver.py) (stdlib only). Use it for all REST calls instead of curl or httpie. The driver keeps only what repeats on every call or is easy to get wrong: one-line responses, switching identity, Transit encoding, metrics deltas. Everything else is a plain call; see the reference below.
+
+```bash
+pysess new -n bao <skill-dir>/scripts/bao_driver.py
+pysess exec bao <<'EOF'
+api()                                          # the driver API; details: help(name)
+bao = Bao("http://127.0.0.1:8200", token="root")   # paths relative to /v1/
+ct = bao.encrypt("k", "secret", aad="tenant-1")  # base64 handled; list = batch_input
+bao.decrypt("k", ct, aad="tenant-1")           # b'secret'; HTTPError on failure
+sa = bao.login("auth/kubernetes/login", role="r", jwt=sa_token)   # client with the login token
+with bao.counting() as n: ...                  # route metrics delta, e.g. {"update transit": 2}
+EOF
+```
+
+Responses never raise on 4xx/5xx; repr shows status, path and `errors` (go-multierror text cleaned). Check setup steps with `.expect(...)`. After editing the driver, load it again with `pysess exec bao <file>` and create the objects again.
+
+Reference (plain calls, `bao` from above):
+
+```python
+# Tokens and policies
+bao.put("sys/policies/acl/app", json={"policy": 'path "transit/encrypt/k" { capabilities = ["update"] }'})
+app = bao.with_token(bao.post("auth/token/create", json={"policies": ["app"], "ttl": "1h"})["auth"]["client_token"])
+app.get("auth/token/lookup-self").data            # display_name, policies, ttl, meta
+app.post("sys/capabilities-self", json={"paths": ["transit/encrypt/k"]}).data   # {path: [caps]}
+app.post("auth/token/revoke-self")
+bao.login("auth/userpass/login/joe", password="pw")
+
+# Mounts (existing path: 400 "path is already in use at <path>/")
+bao.post("sys/mounts/transit", json={"type": "transit"})
+bao.post("sys/mounts/kv2", json={"type": "kv", "options": {"version": "2"}})
+bao.post("sys/auth/kubernetes", json={"type": "kubernetes"})
+bao.get("sys/mounts").data                        # {"kv2/": {"type": "kv", "options": {"version": "2"}}, ...}
+
+# KV v1: <mount>/<path>, body = the secret
+bao.post("secret/app/db", json={"password": "x"}); bao.get("secret/app/db").data; bao.list("secret/app").data["keys"]
+# KV v2: data/ for read/write/delete (body wrapped in "data"), metadata/ for list and full delete
+bao.post("kv2/data/app/db", json={"data": {"password": "x"}})
+bao.get("kv2/data/app/db", {"version": 1}).data["data"]
+bao.list("kv2/metadata/app"); bao.delete("kv2/data/app/db"); bao.delete("kv2/metadata/app/db")
+# Missing secret / empty list: 404. v2 path without data/: 404 with a warning "Invalid path for a versioned K/V".
+
+# Transit keys
+bao.post("transit/keys/k", json={"type": "aes256-gcm96"}); bao.post("transit/keys/k/rotate")
+bao.get("transit/keys/k").data                    # type, latest_version, min_decryption_version, keys {version: time}
+bao.post("transit/keys/k/config", json={"min_decryption_version": 2})   # older versions become unusable
+bao.post("transit/keys/k/config", json={"deletion_allowed": True}); bao.delete("transit/keys/k")
+
+# Seal state (no token needed for status / unseal)
+bao.get("sys/seal-status", token="").json()       # sealed, t, n, progress, version
+bao.put("sys/seal"); bao.put("sys/unseal", json={"key": unseal_key}, token="")
+```
+
+Gotcha: Transit encrypt to a key that does not exist yet creates it, which is a `create` operation. A policy with only `update` on `transit/encrypt/<key>` then gives 403; add `create`, or create the key first.
+
+### Docs
+
+Read the local copy first, `~/work/openbao/website/content/docs/` (`.mdx`), fallback online https://openbao.org/docs/ and https://openbao.org/docs/api/.
+
+- `api/` — HTTP API reference (method, path, parameters, examples)
+  - `api/secret/` — secrets engines: `kv/kv-v1.mdx`, `kv/kv-v2.mdx`, `transit.mdx`, `pki.mdx`, ...
+  - `api/auth/` — auth methods: `token.mdx`, `kubernetes.mdx`, `jwt.mdx`, `approle.mdx`, `userpass.mdx`, `cert.mdx`, ...
+  - `api/system/` — `sys/` endpoints: mounts, policies, seal/unseal, health, metrics, pprof, storage/raft, ...
+- `secrets/`, `auth/` — concepts and setup of each engine and auth method
+- `concepts/` — tokens, policies, seal, integrated storage, ...
+- `configuration/` — server config file (listener, storage, seal, telemetry, audit)
+- `commands/` — `bao` CLI
 
 ## Run Website Locally
-
 
 ```bash
 cd website
 make          # serves at http://localhost:3000/openbao
 ```
 
-### How to create reproduction scripts
+## Reproduction Scripts
 
-See following examples and the scripts included on how to create good standalone bug reproduction scripts when user wants to show the bug to others
-
-
-https://github.com/hashicorp/vault/issues/32099
+When the user wants to show a bug to others, write a standalone reproduction script. Example of a good one: https://github.com/hashicorp/vault/issues/32099
 
 
 ## Run on Kubernetes (Kind)
 
-Run locally-built bao binary inside Kind cluster without building a container image. Uses a placeholder pod that mounts the source directory from host.
+Locally built bao in a Kind cluster without a container image, Kubernetes auth method, JWT auth with Kubernetes as OIDC provider: [references/kubernetes.md](./references/kubernetes.md).
 
-Create Kind cluster with host mount:
+## Appendix: Tools
 
-```bash
-cat <<EOF | kind create cluster --config - --name openbao
-kind: Cluster
-apiVersion: kind.x-k8s.io/v1alpha4
-nodes:
-- role: control-plane
-  extraMounts:
-  - hostPath: $(pwd)
-    containerPath: /openbao
-EOF
-kind get kubeconfig --name openbao > /tmp/openbao-kubeconfig.yaml
-export KUBECONFIG=/tmp/openbao-kubeconfig.yaml
-```
-
-Deploy placeholder pod:
-
-```bash
-kubectl apply -f - <<EOF
-apiVersion: v1
-kind: Pod
-metadata:
-  name: openbao
-spec:
-  containers:
-  - name: openbao
-    image: docker.io/library/ubuntu:24.04
-    command: ["sleep", "infinity"]
-    workingDir: /openbao
-    volumeMounts:
-    - name: openbao-src
-      mountPath: /openbao
-    env:
-    - name: BAO_ADDR
-      value: "http://127.0.0.1:8200"
-  volumes:
-  - name: openbao-src
-    hostPath:
-      path: /openbao
-      type: Directory
-EOF
-kubectl wait --for=condition=ready pod/openbao --timeout=120s
-```
-
-Run bao inside the pod:
-
-```bash
-kubectl exec -it openbao -- /openbao/bin/bao server -dev -dev-root-token-id=root
-# In another terminal:
-kubectl exec -it openbao -- bash
-/openbao/bin/bao login root
-```
-
-Rebuild on host (`go build -o bin/bao .`) — binary is immediately available in the pod via the mount, no restart needed.
-
-### Kubernetes auth method
-
-Uses Kubernetes TokenReview API to validate service account tokens. Requires RBAC for bao's service account:
-
-```bash
-kubectl create clusterrolebinding openbao-token-review \
-  --clusterrole=system:auth-delegator \
-  --serviceaccount=default:default
-```
-
-Enable and configure:
-
-```bash
-bao auth enable kubernetes
-bao write auth/kubernetes/config kubernetes_host="https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}"
-```
-
-Create role and login:
-
-```bash
-bao write auth/kubernetes/role/my-role \
-  bound_service_account_names=default \
-  bound_service_account_namespaces=default \
-  policies=default ttl=1h
-
-bao write auth/kubernetes/login role=my-role \
-  jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token
-```
-
-To use a dedicated service account for bao, create one and set `serviceAccountName` in the pod spec.
-
-### JWT auth with Kubernetes as OIDC provider
-
-Alternative to Kubernetes auth method. Validates service account tokens using public key cryptography via JWKS. 
-
-```bash
-bao auth enable jwt
-bao write auth/jwt/config provider_config='{"provider":"kubernetes"}'
-```
-
-### Cleanup
-
-```bash
-kind delete cluster --name openbao
-```
+- **runagent** — background process manager (on PATH; fallback `go run github.com/tsaarni/runagent/cmd/runagent@latest`)
+- **pysess** — persistent Python sessions, used for the [Python driver](#python-driver-pysess); see the [pysess skill](../pysess/SKILL.md)
+- **raft-inspector** — `go run github.com/tsaarni/raft-inspector@latest` — raft storage inspector, see [references/raft-storage.md](./references/raft-storage.md)
+- **echoclient** — `github.com/tsaarni/echoclient` — Go SDK for load testing, see [references/load-testing.md](./references/load-testing.md)
