@@ -5,7 +5,7 @@ description: "Save and recall knowledge and tasks across sessions. Use when the 
 
 # Agent Memory Protocol
 
-Persistent, compounding memory and tasks. Capture once, update in place, never re-derive.
+Persistent memory and tasks across sessions. Store only what a future session needs.
 
 ## Rules
 
@@ -66,16 +66,36 @@ updated: 2026-07-27
 ---
 ```
 
-Content is markdown but otherwise there aren't any expectations or conventions for the formatting of content.
+### Record shape
+
+Sections, each with its own lifecycle:
+
+- **Scope** (frontmatter `scope:`, one line): what the record covers and excludes. User sets or edits it; the agent may propose one when missing. If absent, use `summary` and `tags` as the test. Example: `scope: Vault→OpenBao rollback behaviour; excludes sandbox/tooling issues`
+- **Facts**: verified findings with their source (command, test, or file). Append when verified. A correction replaces the old line.
+- **Decisions**: decision, reason, and who made it. Only user decisions and findings that change the design.
+- **Work** (records with work in progress): where it stopped, next step, blockers, and setup needed to resume. Rewritten whole on every update; the old state is removed.
+
+History belongs in `logs/`, never in the record. Never append dated blocks to a record.
+
+Admission test:
+- Facts/Decisions: would a future session act differently or save real time knowing this? If not, skip it.
+- Work: is it needed to resume? If not, remove it.
+- Environment and tooling problems (sandbox rules, failed setup, a daemon that will not start): keep in Work only while blocking. Once resolved, remove them; if the fix is reusable, add one Facts line or a short `howto` record.
+
+Live state is anything outside the files that can change or disappear: running processes, test environments, uncommitted branch state. It goes stale quickly. On resume, verify it before relying on it, and fix or remove it if it no longer holds.
+
+On resume, read Scope and Work first, then the rest only as needed. Write only if a Fact, Decision, or Work change results, or the user asks.
+
+Write triggers:
+- User asks ("remember", "save", "note that"), or says "don't record" to suppress a write
+- A verified conclusion or user decision is reached: write it then
+- Work state changes: rewrite Work then
 
 ## Tasks
 
 A task is a record with a `status:` field. Everything in Records applies (naming, `created`/`updated`, tags, attachments, logging). Remove `status:` to turn a task back into a plain record.
 
-Examples:
-- `ContourHotRestart.md` (knowledge record that also tracks the fix)
-- `MaintainDependencies.md`
-- `RenewTlsCerts.md`
+A record with `status:` is a task, for example `MaintainDependencies.md` or `RenewTlsCerts.md`, or a knowledge record that also tracks a fix.
 
 Frontmatter:
 ```yaml
@@ -204,20 +224,11 @@ rg "^tags:.*tls" records/
 # Full text search
 rg "race condition" records/
 
-# All tasks with status, including done and cancelled
-rg -H "^status:" records/
-
 # Tasks for a topic / tag
 rg -l "^status:" records/ | xargs -r rg -l "^tags:.*contour"
 
 # Task history (created, status changes, completions)
 rg -I "\| records/MaintainDependencies.md$" logs/ | sort
-
-# Last completion of a task
-rg -I "\| COMPLETED:.*\| records/MaintainDependencies.md$" logs/ | sort | tail -1
-
-# Recently completed tasks
-rg -I "\| COMPLETED:" logs/ | sort | tail -20
 
 # Recent activity
 rg -I "" logs/ | sort | tail -20
@@ -242,16 +253,11 @@ Every modification to records (tasks included) or attachments requires a log ent
    - Attachment changes are logged against the owning record
    - When updating a task's status or dates, note the change in the description
 
-Log entry examples:
+Reserved-prefix and rename examples:
 ```
-2026-07-27T14:30 | contour | Debugged hot-restart race condition | records/ContourHotRestart.md
-2026-07-28T10:00 | contour | Updated with fix verification | records/ContourHotRestart.md
 2026-08-01T16:45 | contour | DELETED: no longer relevant | records/ContourHotRestart.md
 2026-08-01T16:45 | contour | DELETED: renamed to ContourHotRestart.md | records/ContourHotReload.md
 2026-08-01T16:45 | contour | Renamed from ContourHotReload.md | records/ContourHotRestart.md
-2026-08-02T11:20 | contour | Added flamegraph attachment | records/ContourHotRestart.md
-2026-11-25T22:05 | contour | Added task (open, due 2026-12-01) | records/ContourHotRestart.md
-2026-11-26T09:15 | contour | Status -> in-progress | records/ContourHotRestart.md
 2026-11-27T15:00 | contour | COMPLETED: fix merged | records/ContourHotRestart.md
 2026-11-28T10:00 | - | COMPLETED: next start 2026-12-05 | records/MaintainDependencies.md
 ```
