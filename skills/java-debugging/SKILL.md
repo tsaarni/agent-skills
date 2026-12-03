@@ -236,6 +236,8 @@ jfr view hot-methods /tmp/r.jfr
 - `jfr help view` lists all views. Useful ones: `hot-methods`, `cpu-time-hot-methods` (JDK 25+), `allocation-by-site`, `allocation-by-class`, `contention-by-site`, `gc`, `gc-pauses`, `exception-by-site`, `thread-cpu-load`, `cpu-load`, `latencies-by-type`, `socket-reads-by-host`.
 - For `exception-by-site` on JDK 21 (where `settings=profile` only records `Error` throws by default), pass `exceptions=all` to `JFR.start`.
 - `jfr print --events <type> file.jfr` prints raw events with stack traces, for example `jdk.MethodTrace`.
+- Locks: `settings=profile` records monitor waits above 10-20 ms only; add `'jdk.JavaMonitorEnter#threshold=0ms'` (and `'jdk.ThreadPark#threshold=0ms'`) to `JFR.start`. `contention-by-site` covers `synchronized` only; `java.util.concurrent` locks are `jdk.ThreadPark` events: `jfr print --events jdk.ThreadPark --stack-depth 8` (lock type in `parkedClass`).
+- From JVM start (startup, or containers without `jcmd`): `-XX:StartFlightRecording:filename=/tmp/r.jfr,settings=profile` in `JAVA_TOOL_OPTIONS`; the same `event#setting=value` overrides work there. Written on exit, or `JFR.dump name=1`.
 
 ## Method timing and tracing (JDK 25+)
 
