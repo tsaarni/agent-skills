@@ -140,6 +140,8 @@ Faults are declarative: kept and reconciled, so they apply to pods and connectio
 - netem delays each packet, so a new connection pays the delay once per round trip: TCP handshake, TLS handshake, request. 500 ms one-way delay is about 1.5 s for a new HTTPS request, 0.5 s on a reused connection. With `direction="both"` the delay applies on both ways.
 - netem loss causes TCP retransmissions, which the application sees as latency, not errors. Use `reject`, `kill`, `dns_answer`, or 100% loss of SYNs (timeout) for errors.
 - A dropped SYN is retried with backoff (1 s, 2 s, ...): a request that starts just before the fault is removed succeeds late. Look at `connect_ms` in events.
+- A fault looks different depending on whether the client already has an open connection to the peer: on an open one, a request hangs until the client's request timeout; on a new one, it fails at the connect timeout. Run `kill` before the test so all requests start on new connections, or check `sockets` to see which case you measured.
+- After a 100% loss test, `sockets` shows whether the client closed the hung connection (`FIN_WAIT1`) or kept it to reuse (`ESTABLISHED` with growing `RETRANS`).
 - `after_bytes` and `after_s` count connections that existed before the fault from when the fault first saw them. Neither matches the handshake.
 - A clean FIN at a byte position is not supported: use `close="reset"` with `after_bytes` for truncated transfers.
 - `redirect` acts on new connections: `kill` existing ones to move them. Redirected connections no longer go to the original peer, so faults and `kill` with that peer miss them; select them by the target or by `ports`. Only processes in the pod are redirected, not tools entered with `nsenter -n`.
@@ -179,7 +181,7 @@ cap.stop(); cap.packets().where(flags=lambda f: "S" in f)              # quick l
 | Event type | Detail |
 |---|---|
 | `connect` | Handshake done, `connect_ms` from SYN to established |
-| `state` | Other TCP state changes, `old_state` -> `state` |
+| `state` | Other TCP state changes, `old_state` -> `state`. `SYN_SENT` -> `CLOSE` means a connect attempt was given up; its time since `SYN_SENT` is the client's connect timeout |
 | `retransmit` | Retransmitted segment, with socket state (`SYN_SENT` = connect retries) |
 | `reset_sent`, `reset_received` | RST, with socket state |
 | `drop` | Packet freed by the kernel with a reason: `QDISC_DROP` (netem loss), `NETFILTER_DROP` (reject, firewalls), `NO_SOCKET` (nothing listening, or socket gone), ... |
