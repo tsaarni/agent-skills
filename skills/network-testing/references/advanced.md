@@ -1,32 +1,47 @@
-# Advanced network faults
+# Network faults without teletap
 
-## Delaying incoming traffic
+## In a pod's network namespace (kind)
 
-netem only shapes egress. To delay what a pod receives, put the fault on the egress of the other side instead (the server pod's responses, or the client pod's requests); this needs no extra setup.
-
-When only one side can be touched, redirect ingress to an `ifb` device and shape its egress. Requires the `ifb` kernel module on the host; not yet tried inside a kind pod's namespace:
+The kind node is a Docker container named after the node (`kubectl get pod <pod> -o jsonpath='{.spec.nodeName}'`). It has `nsenter`, `crictl`, `tc`, `iptables`, `ip`, `ss` and `curl`, but not `tcpdump`.
 
 ```bash
-ip link add ifb0 type ifb && ip link set ifb0 up
-tc qdisc add dev eth0 handle ffff: ingress
-tc filter add dev eth0 parent ffff: protocol ip u32 match ip sport 18200 0xffff action mirred egress redirect dev ifb0
-tc qdisc add dev ifb0 root netem delay 500ms
-# remove: tc qdisc del dev eth0 ingress; ip link del ifb0
+NODE=<cluster>-control-plane
+PID=$(docker exec $NODE bash -c 'crictl inspect --output go-template --template "{{.info.pid}}" \
+      $(crictl ps -q --name "^<container>$" --label io.kubernetes.pod.name=<pod>)')
+docker exec $NODE nsenter -t $PID -n ss -tnp      # any node binary, in the pod's network namespace
 ```
 
-## Toxiproxy
+- `nsenter -n` switches only the network namespace: the node's binaries and filesystem are used, and pod DNS does not work. Use Service ClusterIPs or pod IPs.
+- The PID changes when the pod restarts, and everything set in the old namespace is gone.
 
-[Toxiproxy](https://github.com/Shopify/toxiproxy) is a TCP proxy with an HTTP API (port 8474) for faults that act on the byte stream rather than packets:
-
-- `limit_data`: close the connection after N bytes (truncated responses)
-- `slicer`: split data into small chunks with delays
-- `slow_close`, `timeout` (stop data, close after N ms), `reset_peer`, `latency`, `bandwidth`
-- `toxicity`: fraction of connections affected
-
-Unlike netem it is not transparent: clients must connect to the proxy's listen address, and TLS hostname verification must accept that name. The proxy always accepts the TCP connection, so it cannot produce a connect timeout or "connection refused" from the real server. Image `ghcr.io/shopify/toxiproxy`; the API is unauthenticated unless `TOXIPROXY_AUTH_TOKEN` is set.
+Capture from a throwaway `nicolaka/netshoot` container that shares the node's PID namespace:
 
 ```bash
-curl -s -XPOST localhost:8474/proxies -d '{"name":"bao","listen":"0.0.0.0:18200","upstream":"openbao-real:18200"}'
-curl -s -XPOST localhost:8474/proxies/bao/toxics -d '{"type":"limit_data","attributes":{"bytes":500}}'
-curl -s -XPOST localhost:8474/reset
+docker run --rm --name netcap --privileged --pid=container:$NODE nicolaka/netshoot \
+  nsenter -t $PID -n tcpdump -U -i any -w - 'tcp port 18200' > /tmp/cap.pcap
+# stop: docker kill netcap   (killing the docker client does not stop tcpdump)
 ```
+
+`-U` flushes per packet; without it a killed capture loses the buffer.
+
+Faults (outgoing traffic of the pod), run with `docker exec $NODE nsenter -t $PID -n ...`:
+
+```bash
+# Limit netem to one destination port: band 3 of a prio qdisc
+tc qdisc add dev eth0 root handle 1: prio
+tc filter add dev eth0 parent 1: protocol ip u32 match ip dport 18200 0xffff flowid 1:3
+tc qdisc add dev eth0 parent 1:3 handle 30: netem delay 500ms 100ms
+tc qdisc change dev eth0 parent 1:3 handle 30: netem loss 30%        # also: duplicate, corrupt, reorder, rate
+
+iptables -A OUTPUT -p tcp --dport 18200 --syn -j DROP                # connect timeout
+iptables -A OUTPUT -p tcp --dport 18200 ! --syn -j DROP              # hang on established connections
+iptables -A OUTPUT -p tcp --dport 18200 --syn -j REJECT --reject-with tcp-reset    # connection refused
+iptables -A OUTPUT -p tcp --dport 18200 ! --syn -j REJECT --reject-with tcp-reset  # reset mid-stream
+
+tc qdisc show; iptables -S                                           # what is installed
+tc qdisc del dev eth0 root; iptables -F OUTPUT                       # remove everything
+```
+
+- Rules stay until removed or the pod restarts, also when the test that set them failed.
+- Packets dropped or rejected in `OUTPUT` never reach the interface, so a capture in the same namespace does not show them. Count with `iptables -L OUTPUT -v -n`.
+- netem only shapes egress. To delay what a pod receives, fault the egress of the other side.
