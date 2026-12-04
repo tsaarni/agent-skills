@@ -4,8 +4,9 @@ Usage: see the codeql SKILL.md.
 
 api() prints the API: signatures and docstring summaries; help(name) shows the details.
 
-Stdlib only. The module is loaded into the session's globals, so variables the caller defines
-(json = ..., time = ...) would shadow plain module imports: every import is aliased.
+Stdlib only. Import it with `pysess new -n cq --import codeql_driver.py`: it runs as its own
+module and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running
+the file in the session's globals instead does not let caller variables (json = ...) shadow them.
 
 Checks (run after editing):
     uvx ruff format --line-length 100 codeql_driver.py
@@ -26,11 +27,14 @@ import re as _re
 import shutil as _shutil
 import signal as _signal
 import subprocess as _subprocess
+import sys as _sys
 import tempfile as _tempfile
 import threading as _threading
 import time as _time
 from typing import Any, NamedTuple
 from typing import cast as _cast
+
+__all__ = ["Alert", "Cli", "CodeQL", "CodeQLError", "Rows", "api", "find_codeql"]
 
 _WORK = _os.path.join(_tempfile.gettempdir(), "codeql-driver")
 _RESULT_TYPES = {
@@ -529,8 +533,8 @@ def _signature(obj: Any) -> str:
     return sig.replace("self, ", "").replace("(self)", "()")
 
 
-def api(name: Any = None) -> None:
-    """Print the driver API: signatures and one-line summaries; help(name) shows the details."""
+def _driver_api(name: Any = None) -> None:
+    """Print this driver's API; api() calls it for every loaded driver."""
     for obj in [name] if name is not None else _API:
         print(f"{obj.__name__}{_signature(obj)}  # {_summary(obj)}")
         if not isinstance(obj, type) or issubclass(obj, (Exception, tuple)):
@@ -539,3 +543,26 @@ def api(name: Any = None) -> None:
             if attr.startswith("_") or not callable(member):
                 continue
             print(f"  .{attr}{_signature(member)}  # {_summary(member)}")
+
+
+def api(name: Any = None) -> None:
+    """Print the driver API: signatures and one-line summaries; help(name) shows the details.
+
+    api(CodeQL) prints one class. With several drivers imported (pysess --import), api() lists
+    each driver, and api(name) uses the driver that defines name.
+    """
+    # Every loaded driver module has _driver_api(); the same code is in each driver.
+    drivers = {
+        getattr(m, "__name__", ""): f
+        for m in list(_sys.modules.values())
+        if callable(f := getattr(m, "__dict__", {}).get("_driver_api"))
+    }
+    if name is not None:
+        drivers.get(getattr(name, "__module__", "") or "", _driver_api)(name)
+        return
+    if len(drivers) <= 1:
+        _driver_api()
+        return
+    for mod, show in drivers.items():
+        print(f"# {mod}")
+        show()

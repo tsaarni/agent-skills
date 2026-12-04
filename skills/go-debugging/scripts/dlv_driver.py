@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Literal, Self, overload
 
+__all__ = ["DEFAULT_LOAD", "WATCH_TYPES", "Dlv", "Stop"]
+
 # Delve api.LoadConfig for readable variable inspection without huge dumps.
 DEFAULT_LOAD: dict[str, Any] = {
     "FollowPointers": True,

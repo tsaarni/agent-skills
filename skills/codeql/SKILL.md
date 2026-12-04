@@ -31,7 +31,7 @@ The driver calls the downloaded binary directly (`find_codeql()`: `$CODEQL`, new
 ## Session
 
 ```bash
-pysess new -n cq <skill-dir>/scripts/codeql_driver.py
+pysess new -n cq --import <skill-dir>/scripts/codeql_driver.py
 pysess exec cq -t 600 <<'EOF'
 api()                                             # the driver API; help(name) for details
 q = CodeQL("/path/to/repo", "java")               # creates the database if missing (20-60 s), starts the servers

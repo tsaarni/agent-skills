@@ -244,7 +244,7 @@ To run OpenLDAP in Kind or Docker (image, directory content, certificates, TLS k
 Call the Admin REST API, token endpoints and login pages from a `pysess` session (see the [pysess skill](../pysess/SKILL.md)) with [scripts/kc_driver.py](./scripts/kc_driver.py) (stdlib only). It keeps the admin token, cookies and OTP state between steps. `Keycloak` works like `requests` with Keycloak REST paths; `SimpleBrowser` posts the login pages' forms like a browser, without JavaScript.
 
 ```bash
-pysess new -n kc <skill-dir>/scripts/kc_driver.py
+pysess new -n kc --import <skill-dir>/scripts/kc_driver.py
 pysess exec kc <<'EOF'
 api()                                              # the driver API, one line per call; details: help(name)
 kc = Keycloak("http://keycloak.127-0-0-1.nip.io:8080")   # admin/admin; paths under /admin/ get the admin token
@@ -267,7 +267,7 @@ b.tokens()
 EOF
 ```
 
-Responses never raise on 4xx/5xx; their `repr` shows status, path and the start of the body. Check setup steps with `.expect(...)` so that a failed step stops there. After editing `kc_driver.py`, load it again with `pysess exec kc <file>` and create the objects again.
+Responses never raise on 4xx/5xx; their `repr` shows status, path and the start of the body. Check setup steps with `.expect(...)` so that a failed step stops there. After editing `kc_driver.py`, import it again with `pysess exec kc --import <file>` and create the objects again. To use the psql or JDI driver in the same session, add `--import` for each; `api()` then lists every driver.
 
 Read before writing code for:
 - Realms, users, roles, groups, clients, client scopes, token grants, introspection, logout, UMA, events, token lifespan / not-before / brute force tests, several nodes: [references/rest-api.md](./references/rest-api.md)

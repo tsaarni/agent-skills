@@ -7,8 +7,9 @@ The driver starts the psql command you give it (local, kubectl exec -i, docker e
 and writes SQL and psql meta-commands to its stdin, so session state (transactions, SET, temp
 tables, \\c, psql variables) is kept between calls and nothing needs quoting for a remote shell.
 
-Stdlib only. The module is loaded into the session's globals, so variables the caller defines
-would shadow plain module imports: every import is aliased.
+Stdlib only. Import it with `pysess new -n pg --import psql_driver.py`: it runs as its own module
+and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running the
+file in the session's globals instead does not let caller variables shadow them.
 
 Checks (run after editing):
     uvx ruff format --line-length 100 psql_driver.py
@@ -27,11 +28,14 @@ import re as _re
 import secrets as _secrets
 import shlex as _shlex
 import subprocess as _subprocess
+import sys as _sys
 import threading as _threading
 import time as _time
 import weakref as _weakref
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
+
+__all__ = ["Output", "Psql", "PsqlExited", "Rows", "SqlError", "api"]
 
 _PREVIEW = 300
 _MIN_PSQL = 130000  # \warn and \g (options) need psql 13
@@ -596,11 +600,8 @@ def _signature(obj: Any) -> str:
     return text + (f" -> {ret}" if ret is not _inspect.Signature.empty and ret != "None" else "")
 
 
-def api(name: Any = None) -> None:
-    """Print the driver API: signatures and one-line summaries.
-
-    api(Psql) prints one class; help(Psql.run) shows the details.
-    """
+def _driver_api(name: Any = None) -> None:
+    """Print this driver's API; api() calls it for every loaded driver."""
     for obj in [name] if name is not None else _API:
         print(f"{obj.__name__}{_signature(obj)}  # {_summary(obj)}")
         if not isinstance(obj, type):
@@ -617,3 +618,27 @@ def api(name: Any = None) -> None:
                     print(f"  .{attr}  # {_summary(member)}")
                 elif callable(member):
                     print(f"  .{attr}{_signature(member)}  # {_summary(member)}")
+
+
+def api(name: Any = None) -> None:
+    """Print the driver API: signatures and one-line summaries.
+
+    api(Psql) prints one class; help(Psql.run) shows the details.
+    With several drivers imported (pysess --import), api() lists each driver, and api(name) uses
+    the driver that defines name.
+    """
+    # Every loaded driver module has _driver_api(); the same code is in each driver.
+    drivers = {
+        getattr(m, "__name__", ""): f
+        for m in list(_sys.modules.values())
+        if callable(f := getattr(m, "__dict__", {}).get("_driver_api"))
+    }
+    if name is not None:
+        drivers.get(getattr(name, "__module__", "") or "", _driver_api)(name)
+        return
+    if len(drivers) <= 1:
+        _driver_api()
+        return
+    for mod, show in drivers.items():
+        print(f"# {mod}")
+        show()

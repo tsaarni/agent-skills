@@ -46,7 +46,7 @@ runagent run -n dlv-target -- dlv attach $PID \
 Load [scripts/dlv_driver.py](./scripts/dlv_driver.py) into a `pysess` session (see [pysess](../pysess/SKILL.md)):
 
 ```bash
-pysess new -n dlv <skill-dir>/scripts/dlv_driver.py
+pysess new -n dlv --import <skill-dir>/scripts/dlv_driver.py
 pysess exec dlv -c 'd = Dlv("127.0.0.1:2345")'
 ```
 

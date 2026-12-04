@@ -2,8 +2,9 @@
 
 api() prints the API: signatures and docstring summaries; help(name) shows the details.
 
-Stdlib only. The module is loaded into the session's globals, so variables the caller defines
-(json = r.json(), time = ...) would shadow plain module imports: every import is aliased.
+Stdlib only. Import it with `pysess new -n kc --import kc_driver.py`: it runs as its own module
+and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running the file
+in the session's globals instead does not let caller variables (json = r.json()) shadow them.
 
 Checks (run after editing):
     uvx ruff format --line-length 100 kc_driver.py
@@ -23,6 +24,7 @@ import secrets as _secrets
 import socket as _socket
 import ssl as _ssl
 import struct as _struct
+import sys as _sys
 import threading as _threading
 import time as _time
 import urllib.error as _urlerror
@@ -35,6 +37,23 @@ from http.client import HTTPConnection as _HTTPConnection
 from http.client import HTTPSConnection as _HTTPSConnection
 from http.cookiejar import CookieJar as _CookieJar
 from typing import Any, NamedTuple
+
+__all__ = [
+    "HOTP",
+    "TOTP",
+    "AuthRequest",
+    "Button",
+    "Callback",
+    "Form",
+    "HTTPError",
+    "Jwt",
+    "Keycloak",
+    "Page",
+    "Response",
+    "SimpleBrowser",
+    "api",
+    "decode",
+]
 
 _PREVIEW = 300
 
@@ -1055,11 +1074,8 @@ def _signature(obj: Any) -> str:
     return text + (f" -> {ret}" if ret is not _inspect.Signature.empty and ret != "None" else "")
 
 
-def api(name: Any = None) -> None:
-    """Print the driver API: signatures and one-line summaries.
-
-    api(SimpleBrowser) prints one class; help(SimpleBrowser.submit) shows the details.
-    """
+def _driver_api(name: Any = None) -> None:
+    """Print this driver's API; api() calls it for every loaded driver."""
     items = [name] if name is not None else [*_API, *_API_BROWSER]
     for obj in items:
         if not isinstance(obj, type):
@@ -1081,3 +1097,27 @@ def api(name: Any = None) -> None:
                     print(f"  .{attr}{_signature(fn)}  # {_summary(fn)}")
                 elif callable(member):
                     print(f"  .{attr}{_signature(member)}  # {_summary(member)}")
+
+
+def api(name: Any = None) -> None:
+    """Print the driver API: signatures and one-line summaries.
+
+    api(SimpleBrowser) prints one class; help(SimpleBrowser.submit) shows the details.
+    With several drivers imported (pysess --import), api() lists each driver, and api(name) uses
+    the driver that defines name.
+    """
+    # Every loaded driver module has _driver_api(); the same code is in each driver.
+    drivers = {
+        getattr(m, "__name__", ""): f
+        for m in list(_sys.modules.values())
+        if callable(f := getattr(m, "__dict__", {}).get("_driver_api"))
+    }
+    if name is not None:
+        drivers.get(getattr(name, "__module__", "") or "", _driver_api)(name)
+        return
+    if len(drivers) <= 1:
+        _driver_api()
+        return
+    for mod, show in drivers.items():
+        print(f"# {mod}")
+        show()

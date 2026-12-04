@@ -76,7 +76,7 @@ Load testing with the echoclient Go SDK: [references/load-testing.md](./referenc
 Talk to OpenBao / Vault from a `pysess` session (see the [pysess skill](../pysess/SKILL.md)) with [scripts/bao_driver.py](./scripts/bao_driver.py) (stdlib only). Use it for all REST calls instead of curl or httpie. The driver keeps only what repeats on every call or is easy to get wrong: one-line responses, switching identity, Transit encoding, metrics deltas. Everything else is a plain call; see the reference below.
 
 ```bash
-pysess new -n bao <skill-dir>/scripts/bao_driver.py
+pysess new -n bao --import <skill-dir>/scripts/bao_driver.py
 pysess exec bao <<'EOF'
 api()                                          # the driver API; details: help(name)
 bao = Bao("http://127.0.0.1:8200", token="root")   # paths relative to /v1/
@@ -87,7 +87,7 @@ with bao.counting() as n: ...                  # route metrics delta, e.g. {"upd
 EOF
 ```
 
-Responses never raise on 4xx/5xx; repr shows status, path and `errors` (go-multierror text cleaned). Check setup steps with `.expect(...)`. After editing the driver, load it again with `pysess exec bao <file>` and create the objects again.
+Responses never raise on 4xx/5xx; repr shows status, path and `errors` (go-multierror text cleaned). Check setup steps with `.expect(...)`. After editing the driver, import it again with `pysess exec bao --import <file>` and create the objects again.
 
 Reference (plain calls, `bao` from above):
 
