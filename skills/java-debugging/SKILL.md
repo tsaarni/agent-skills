@@ -268,6 +268,18 @@ The view lists sampled objects that are still alive, with the allocating method.
 `memory-leaks=gc-roots` is required; without it, the view is empty.
 A simpler check: run `GC.class_histogram` before and after the load and compare the counts.
 
+## Thread lifecycles
+
+`jdk.ThreadStart` events carry the parent thread and the stack that started the thread; `jdk.ThreadEnd` marks the end.
+Run `GC.run` before `JFR.dump` so that threads owned by unreachable objects (such as JDK `HttpClient`s) end within the recording.
+
+```bash
+jcmd $PID JFR.start name=thr settings=profile filename=/tmp/thr.jfr
+# ... run the load ...
+jcmd $PID GC.run && sleep 2 && jcmd $PID JFR.dump name=thr && jcmd $PID JFR.stop name=thr
+jfr print --json --stack-depth 20 --events jdk.ThreadStart,jdk.ThreadEnd /tmp/thr.jfr
+```
+
 ## Benchmarking
 
 1. Detach the debugger: breakpoints and traces make the measured code much slower. Warm up: run the load once for 10-30 s and discard the results. The JIT compiles hot code during the first seconds, so early numbers are slow and vary.
