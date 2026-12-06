@@ -39,9 +39,9 @@ The first run installs JPype (pinned in `JPYPE_REQUIREMENT`) into the shared pys
 JPype finds the JDK from `JAVA_HOME` or `java` on `PATH`; it needs a full JDK (module `jdk.jdi`).
 
 ```bash
-pysess new -n jdi -t 120 --import <skill-dir>/scripts/jdi_driver.py
+pysess new -n jdi -t 120 -c 'pysess.import_file("<skill-dir>/scripts/jdi_driver.py")'
 pysess exec jdi -t 30 <<'EOF'
-import pysess, urllib.request, urllib.error
+import urllib.request, urllib.error
 j = Jdi("localhost:5005")
 def get(path):
     try:
@@ -52,7 +52,7 @@ def get(path):
 EOF
 ```
 
-A process can start only one JVM. After editing the driver, `j.close()` and import the file again (`pysess exec jdi --import <file>`); the JVM keeps running. `pysess cancel` interrupts waits and method calls; the call itself still finishes in the target.
+A process can start only one JVM. After editing the driver, `j.close()` and import the file again (`pysess exec jdi -c 'pysess.import_file(jdi_driver.__file__)'`); the JVM keeps running. `pysess cancel` interrupts waits and method calls; the call itself still finishes in the target.
 
 ## Events and hits
 

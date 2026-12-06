@@ -7,7 +7,7 @@ Use it for what Admin and Account REST do not show: stored credentials (OTP secr
 ## Start psql
 
 ```bash
-pysess new -n pg --import <skill-dir>/scripts/psql_driver.py
+pysess new -n pg -c 'pysess.import_file("<skill-dir>/scripts/psql_driver.py")'
 pysess exec pg <<'EOF'
 api()                    # the driver API; details: help(Psql.run)
 db = Psql(["kubectl", "exec", "-i", "deploy/postgres", "--", "psql", "-U", "keycloak", "-d", "keycloak"])

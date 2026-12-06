@@ -32,7 +32,7 @@ kubectl -n teletap rollout status ds/teletap
 Run [scripts/teletap_driver.py](./scripts/teletap_driver.py) in a pysess session (see the [pysess skill](../pysess/SKILL.md)). Stdlib only.
 
 ```bash
-pysess new -n tt --import <skill-dir>/scripts/teletap_driver.py
+pysess new -n tt -c 'pysess.import_file("<skill-dir>/scripts/teletap_driver.py")'
 pysess exec tt -t 30 <<'EOF'
 api()                                   # the driver API, one line per call; details: help(name)
 tt = Teletap("kind-teletap")            # kubectl context; port-forwards to every node's teletap

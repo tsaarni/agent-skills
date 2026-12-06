@@ -7,7 +7,7 @@ cleaned-up errors, LIST/SCAN, switching identity, Transit base64 + associated_da
 results, and call counting from Prometheus metrics. Everything else is plain bao.get/post/...
 with OpenBao REST paths (reference snippets in SKILL.md).
 
-Stdlib only. Import it with `pysess new -n bao --import bao_driver.py`: it runs as its own module
+Stdlib only. Import it with `pysess.import_file("bao_driver.py")`: it runs as its own module
 and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running the
 file in the session's globals instead does not let caller variables shadow them.
 
@@ -465,7 +465,7 @@ def api(name: Any = None) -> None:
     """Print the driver API: signatures and one-line summaries.
 
     api(Bao) prints one class; help(Bao.encrypt) shows the details.
-    With several drivers imported (pysess --import), api() lists each driver, and api(name) uses
+    With several drivers imported (pysess.import_file), api() lists each driver, and api(name) uses
     the driver that defines name.
     """
     # Every loaded driver module has _driver_api(); the same code is in each driver.

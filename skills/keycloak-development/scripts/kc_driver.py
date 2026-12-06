@@ -2,7 +2,7 @@
 
 api() prints the API: signatures and docstring summaries; help(name) shows the details.
 
-Stdlib only. Import it with `pysess new -n kc --import kc_driver.py`: it runs as its own module
+Stdlib only. Import it with `pysess.import_file("kc_driver.py")`: it runs as its own module
 and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running the file
 in the session's globals instead does not let caller variables (json = r.json()) shadow them.
 
@@ -1103,7 +1103,7 @@ def api(name: Any = None) -> None:
     """Print the driver API: signatures and one-line summaries.
 
     api(SimpleBrowser) prints one class; help(SimpleBrowser.submit) shows the details.
-    With several drivers imported (pysess --import), api() lists each driver, and api(name) uses
+    With several drivers imported (pysess.import_file), api() lists each driver, and api(name) uses
     the driver that defines name.
     """
     # Every loaded driver module has _driver_api(); the same code is in each driver.

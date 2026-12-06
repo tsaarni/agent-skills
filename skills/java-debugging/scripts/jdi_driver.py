@@ -7,7 +7,7 @@ thread.
 Load it into a pysess session (the first run installs JPype into the shared pysess venv
 "java-debugging", so give it a longer timeout):
 
-    pysess new -n jdi -t 120 --import <skill-dir>/scripts/jdi_driver.py
+    pysess new -n jdi -t 120 -c 'pysess.import_file("<skill-dir>/scripts/jdi_driver.py")'
     pysess exec jdi -c 'j = Jdi("localhost:5005")'
 
 The raw JDI API stays available: j.vm (VirtualMachine), h.thread (ThreadReference),

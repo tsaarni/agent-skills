@@ -6,7 +6,7 @@ teletap runs on every node and acts only on its own node's pods. Teletap() reach
 node's daemon through kubectl port-forward, sends each change to all of them and merges
 what they report.
 
-Stdlib only. Import it with `pysess new -n tt --import teletap_driver.py`: it runs as its own
+Stdlib only. Import it with `pysess.import_file("teletap_driver.py")`: it runs as its own
 module and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running
 the file in the session's globals instead does not let caller variables shadow them.
 
@@ -925,7 +925,7 @@ def _driver_api(name: Any = None) -> None:
 def api(name: Any = None) -> None:
     """Print the driver API: signatures and one-line summaries. help(name) shows details.
 
-    api(Teletap) prints one class. With several drivers imported (pysess --import), api() lists
+    api(Teletap) prints one class. With several drivers imported (pysess.import_file), api() lists
     each driver, and api(name) uses the driver that defines name.
     """
     # Every loaded driver module has _driver_api(); the same code is in each driver.

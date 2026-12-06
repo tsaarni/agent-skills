@@ -46,7 +46,7 @@ runagent run -n dlv-target -- dlv attach $PID \
 Load [scripts/dlv_driver.py](./scripts/dlv_driver.py) into a `pysess` session (see [pysess](../pysess/SKILL.md)):
 
 ```bash
-pysess new -n dlv --import <skill-dir>/scripts/dlv_driver.py
+pysess new -n dlv -c 'pysess.import_file("<skill-dir>/scripts/dlv_driver.py")'
 pysess exec dlv -c 'd = Dlv("127.0.0.1:2345")'
 ```
 
@@ -73,7 +73,7 @@ Set `pysess exec -t` above `d.cont(timeout=...)` so `cont`'s timeout fires befor
 
 ```bash
 pysess exec dlv -t 15 <<'EOF'
-import pysess, urllib.request
+import urllib.request
 d.bp("main.visit", cond='k == "k5"', name="visitk5")
 req = pysess.bg(lambda: urllib.request.urlopen("http://127.0.0.1:8081/iterate", timeout=120).read().decode())
 d.cont(timeout=10)
