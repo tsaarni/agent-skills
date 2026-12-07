@@ -45,7 +45,7 @@ Collect whatever context exists, and skip what doesn't:
 
 ## 2. Find and verify issues
 
-Note for yourself what the change is meant to do. Then look at the change from each angle below. If you can, run the angles as parallel subagents. Give each one the diff command, the review root, the intent note and its angle. Otherwise go through the angles one after another, and say so in "Not checked". Keep the angles independent: if two angles flag the same line for different reasons, keep both. Pass on every candidate that has a nameable failure scenario, even a half-believed one. The verify step filters them. Dropping candidates early is the main cause of missed bugs.
+Note for yourself what the change is meant to do. Then look at the change from each angle below. Keep the angles independent: if two angles flag the same line for different reasons, keep both. Pass on every candidate that has a nameable failure scenario, even a half-believed one. The verify step filters them. Dropping candidates early is the main cause of missed bugs.
 
 1. Line by line: read every hunk and its enclosing function. A bug in an unchanged line of a touched function counts when the change relies on it or exposes it. Look for inverted conditions, off-by-one errors, nil dereference, copy-paste using the wrong variable, swallowed errors, a missing await, close or unlock, unescaped regex characters, and state left inconsistent on an error path.
 2. Removed behavior: for each deleted or replaced line, name the invariant it enforced. Then find where the new code re-establishes it. A dropped guard, a narrower validation or a deleted test case counts as a candidate.
@@ -59,7 +59,7 @@ Note for yourself what the change is meant to do. Then look at the change from e
 
 Each candidate needs `file:line`, a one-line claim, and a failure scenario: the concrete input or state that leads to a wrong result, a crash, or a broken caller. For a non-bug, state the concrete cost instead. For a security finding, the scenario names the attacker, what they control, the entry point, and what they gain.
 
-Merge candidates that share a root cause. Then check each one against the code again, with a fresh subagent if you can:
+Merge candidates that share a root cause. Then check each one against the code again:
 - Confirmed: you can name the trigger and the wrong outcome.
 - Unconfirmed: the mechanism is real but the trigger depends on timing, config or environment. Keep it, and state what would confirm it.
 - Refuted: quote the line that proves it. The code doesn't do that, a guard elsewhere handles it, it can't happen, a linter or compiler catches it, or it is only style. Also refute an issue that existed before this change, unless it sits in a touched function and the change relies on it or exposes it. Drop refuted findings.
