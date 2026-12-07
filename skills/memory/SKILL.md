@@ -71,6 +71,7 @@ updated: 2026-07-27
 Sections, each with its own lifecycle:
 
 - **Scope** (frontmatter `scope:`, one line): what the record covers and excludes. User sets or edits it; the agent may propose one when missing. If absent, use `summary` and `tags` as the test. Example: `scope: Vault→OpenBao rollback behaviour; excludes sandbox/tooling issues`
+- **Skills** (frontmatter `skills:`, optional): skills to load before working on the record, e.g. `skills: [kind, contour-development]`. Use the exact skill names. List only skills the work actually depends on; omit when none. The agent adds a skill when the work turns out to need it and removes it when it no longer does.
 - **Facts**: verified findings with their source (command, test, or file). Append when verified. A correction replaces the old line.
 - **Decisions**: decision, reason, and who made it. Only user decisions and findings that change the design.
 - **Work** (records with work in progress): where it stopped, next step, blockers, and setup needed to resume. Rewritten whole on every update; the old state is removed.
@@ -84,7 +85,7 @@ Admission test:
 
 Live state is anything outside the files that can change or disappear: running processes, test environments, uncommitted branch state. It goes stale quickly. On resume, verify it before relying on it, and fix or remove it if it no longer holds.
 
-On resume, read Scope and Work first, then the rest only as needed. Write only if a Fact, Decision, or Work change results, or the user asks.
+On resume, read Scope and Work first, load the skills in `skills:`, then read the rest only as needed. Write only if a Fact, Decision, or Work change results, or the user asks.
 
 Write triggers:
 - User asks ("remember", "save", "note that"), or says "don't record" to suppress a write
