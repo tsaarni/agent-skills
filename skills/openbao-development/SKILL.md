@@ -70,9 +70,15 @@ VS Code: `program: "${workspaceFolder}"`, args: `["server", "-dev", "-dev-root-t
 API creation of audit devices is disabled. Add to the server config (applied on start or SIGHUP):
 
 ```hcl
-audit "file" "stdout" {
+audit {
+  type    = "file"
+  path    = "stdout"
   options { file_path = "stdout" }
 }
+```
+
+```json
+"audit": [{"type": "file", "path": "stdout", "options": {"file_path": "stdout"}}]
 ```
 
 ## Load Testing
