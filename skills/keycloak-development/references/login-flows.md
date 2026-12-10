@@ -1,6 +1,6 @@
 # Login flows with SimpleBrowser
 
-All examples assume the session from SKILL.md: `kc = Keycloak(...)`, `realm`, `A = f"/admin/realms/{realm}"`, `T = f"/realms/{realm}/protocol/openid-connect"`, and `c = {"client_id": ..., "client_secret": ...}` for the client used in token requests.
+All examples assume the session from SKILL.md: `kc = kcd.Keycloak(...)`, `realm`, `A = f"/admin/realms/{realm}"`, `T = f"/realms/{realm}/protocol/openid-connect"`, and `c = {"client_id": ..., "client_secret": ...}` for the client used in token requests.
 
 ## Login Flows in the Browser
 
@@ -21,11 +21,11 @@ Keycloak login pages and the form fields that the authenticators read:
 Password login and code exchange:
 
 ```python
-b = SimpleBrowser(kc)
+b = kcd.SimpleBrowser(kc)
 b.authorize(realm, "example-client", secret="example-secret")  # <Page login-login 200 ...>
 b.submit(username="joe", password="bad")                       # messages=['Invalid username or password.']
 b.submit(username="joe", password="joe")                       # <Callback http://localhost/cb {... 'code': ...}>
-t = b.tokens(); decode(t)
+t = b.tokens(); kcd.decode(t)
 print(b.auth)                                                  # the authorization request
 b.auth.matches(b.callback)                                     # state echoed back
 b.authorize(realm, "example-client", secret="example-secret")  # SSO: callback without a login page
@@ -79,13 +79,13 @@ kc.put(A, json={"otpPolicyType": "totp", "otpPolicyAlgorithm": "HmacSHA1", "otpP
 Enrol TOTP in the browser (required action or `kc_action`), then log in with it:
 
 ```python
-b = SimpleBrowser(kc)
+b = kcd.SimpleBrowser(kc)
 b.authorize(realm, "example-client", secret="example-secret", kc_action="CONFIGURE_TOTP")  # or requiredActions=["CONFIGURE_TOTP"]
 b.submit(username="joe", password="joe")
-otp = TOTP(b.page["totpSecret"])
+otp = kcd.TOTP(b.page["totpSecret"])
 b.submit(totp=otp.now(), userLabel="phone")
 
-b = SimpleBrowser(kc)
+b = kcd.SimpleBrowser(kc)
 b.authorize(realm, "example-client", secret="example-secret")
 b.submit(username="joe", password="joe")
 b.expect("login-login-otp")
@@ -96,7 +96,7 @@ kc.post(f"{T}/token", data={"grant_type": "password", "username": "joe", "passwo
 Or create the OTP credential with the user:
 
 ```python
-otp, hotp = TOTP("12345678901234567890"), HOTP("abcdefghijabcdefghij")
+otp, hotp = kcd.TOTP("12345678901234567890"), kcd.HOTP("abcdefghijabcdefghij")
 kc.post(f"{A}/users", json={"username": "ann", "enabled": True, "email": "ann@example.com", "firstName": "Ann", "lastName": "Lee",
         "credentials": [{"type": "password", "value": "ann", "temporary": False}, otp.credential("phone"), hotp.credential("token")]}).expect(201)
 ```
@@ -116,7 +116,7 @@ b.authorize(realm, "example-client", secret="example-secret", kc_action="CONFIGU
 codes = b.page["generatedRecoveryAuthnCodes"].split(",")
 b.submit()                                                    # "Complete setup"
 
-b = SimpleBrowser(kc)
+b = kcd.SimpleBrowser(kc)
 b.authorize(realm, "example-client", secret="example-secret")
 b.submit(username="joe", password="joe")                       # OTP page
 b.click("Try Another Way")
@@ -151,7 +151,7 @@ kc.post(f"{A}/identity-provider/instances", json={"alias": "up", "providerId": "
     "jwksUrl": f"{server_url}/certs", "useJwksUrl": "true", "validateSignature": "true", "syncMode": "IMPORT"}}).expect(201)
 kc.get(f"{A}/identity-provider/instances/up")
 
-b = SimpleBrowser(kc)
+b = kcd.SimpleBrowser(kc)
 b.authorize(realm, "example-client", secret="example-secret")
 b.click("up")                                                  # "Sign in with up" (or authorize(..., kc_idp_hint="up"))
 b.submit(username="bob", password="bob")                       # upstream login page -> first broker login -> callback

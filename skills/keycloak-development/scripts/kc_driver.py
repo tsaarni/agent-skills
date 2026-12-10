@@ -1,10 +1,8 @@
 """Keycloak REST and login flows from a pysess session. Usage: see keycloak-development SKILL.md.
 
-api() prints the API: signatures and docstring summaries; help(name) shows the details.
-
-Stdlib only. Import it with `pysess.import_file("kc_driver.py")`: it runs as its own module
-and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running the file
-in the session's globals instead does not let caller variables (json = r.json()) shadow them.
+Stdlib only. Import it with `pysess.import_file("kc_driver.py", name="kcd")` and use
+`kcd.Keycloak`. Imports are aliased (`_json`), so running the file in the session's globals
+instead does not let caller variables (json = r.json()) shadow them.
 
 Checks (run after editing):
     uvx ruff format --line-length 100 kc_driver.py
@@ -17,14 +15,12 @@ from __future__ import annotations
 import base64 as _base64
 import hashlib as _hashlib
 import hmac as _hmac
-import inspect as _inspect
 import json as _json
 import re as _re
 import secrets as _secrets
 import socket as _socket
 import ssl as _ssl
 import struct as _struct
-import sys as _sys
 import threading as _threading
 import time as _time
 import urllib.error as _urlerror
@@ -51,7 +47,6 @@ __all__ = [
     "Page",
     "Response",
     "SimpleBrowser",
-    "api",
     "decode",
 ]
 
@@ -224,7 +219,7 @@ class Keycloak:
     headers: sent with every request (per-request headers win), like requests.Session.headers.
     connect_to: "host:port" to open TCP connections to instead of the host in url, like curl
     --connect-to. url stays the public URL (Host, issuer, cookies), so one node of a cluster
-    can be targeted: Keycloak("http://lb:8080", connect_to="10.0.0.2:8080").
+    can be targeted: kcd.Keycloak("http://lb:8080", connect_to="10.0.0.2:8080").
 
     Attributes: url, headers, connect_to, timeout, admin, admin_realm.
     """
@@ -1049,75 +1044,3 @@ class SimpleBrowser:
         data.update(overrides)
         data = {k: v for k, v in data.items() if v != ""}
         return self.kc.post(a.token_url, data=data, token="")
-
-
-_API = (Keycloak, Response, HTTPError, decode, Jwt, TOTP, HOTP)
-_API_BROWSER = (SimpleBrowser, AuthRequest, Callback, Page, Form, Button)
-
-
-def _summary(obj: Any) -> str:
-    return ((_inspect.getdoc(obj) or "").splitlines() or [""])[0]
-
-
-def _signature(obj: Any) -> str:
-    try:
-        sig = _inspect.signature(obj)
-    except (TypeError, ValueError):
-        return "(...)"
-    params = [
-        p.replace(annotation=_inspect.Parameter.empty)
-        for p in sig.parameters.values()
-        if p.name not in ("self", "cls")
-    ]
-    ret = sig.return_annotation
-    text = str(sig.replace(parameters=params, return_annotation=_inspect.Signature.empty))
-    return text + (f" -> {ret}" if ret is not _inspect.Signature.empty and ret != "None" else "")
-
-
-def _driver_api(name: Any = None) -> None:
-    """Print this driver's API; api() calls it for every loaded driver."""
-    items = [name] if name is not None else [*_API, *_API_BROWSER]
-    for obj in items:
-        if not isinstance(obj, type):
-            print(f"{obj.__name__}{_signature(obj)}  # {_summary(obj)}")
-            continue
-        print(f"{obj.__name__}{_signature(obj)}  # {_summary(obj)}")
-        seen: set[str] = set()
-        for cls in obj.__mro__:
-            if cls in (object, tuple, Exception, BaseException):
-                break
-            for attr, member in vars(cls).items():
-                if attr.startswith("_") or attr in seen:
-                    continue
-                seen.add(attr)
-                if isinstance(member, property):
-                    print(f"  .{attr}  # {_summary(member)}")
-                elif isinstance(member, (classmethod, staticmethod)):
-                    fn = member.__func__
-                    print(f"  .{attr}{_signature(fn)}  # {_summary(fn)}")
-                elif callable(member):
-                    print(f"  .{attr}{_signature(member)}  # {_summary(member)}")
-
-
-def api(name: Any = None) -> None:
-    """Print the driver API: signatures and one-line summaries.
-
-    api(SimpleBrowser) prints one class; help(SimpleBrowser.submit) shows the details.
-    With several drivers imported (pysess.import_file), api() lists each driver, and api(name) uses
-    the driver that defines name.
-    """
-    # Every loaded driver module has _driver_api(); the same code is in each driver.
-    drivers = {
-        getattr(m, "__name__", ""): f
-        for m in list(_sys.modules.values())
-        if callable(f := getattr(m, "__dict__", {}).get("_driver_api"))
-    }
-    if name is not None:
-        drivers.get(getattr(name, "__module__", "") or "", _driver_api)(name)
-        return
-    if len(drivers) <= 1:
-        _driver_api()
-        return
-    for mod, show in drivers.items():
-        print(f"# {mod}")
-        show()

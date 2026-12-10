@@ -5,10 +5,11 @@ process, so JDI objects are Python objects. Method calls in the target resume on
 thread.
 
 Load it into a pysess session (the first run installs JPype into the shared pysess venv
-"java-debugging", so give it a longer timeout):
+"java-debugging", so give it a longer timeout). It is bound as module `jdid`:
 
-    pysess new -n jdi -t 120 -c 'pysess.import_file("<skill-dir>/scripts/jdi_driver.py")'
-    pysess exec jdi -c 'j = Jdi("localhost:5005")'
+    pysess new -n jdi -t 120 \
+        -c 'pysess.import_file("<skill-dir>/scripts/jdi_driver.py", name="jdid")'
+    pysess exec jdi -c 'j = jdid.Jdi("localhost:5005")'
 
 The raw JDI API stays available: j.vm (VirtualMachine), h.thread (ThreadReference),
 h.event (Event), o._ref (ObjectReference), ev.requests (EventRequests).

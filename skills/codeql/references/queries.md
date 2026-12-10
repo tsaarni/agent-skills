@@ -365,7 +365,7 @@ Zero results on real code do not prove the absence of the problem. Plant a known
 import shutil
 shutil.copytree("/path/to/repo", "/tmp/plant", ignore=shutil.ignore_patterns("target", ".git"))
 # edit a file under /tmp/plant to add the bad pattern
-t = CodeQL("/tmp/plant", "java")
+t = cqld.CodeQL("/tmp/plant", "java")
 t.analyze("/path/to/query.ql")     # expect the planted alert, with its path
 t.close()
 ```

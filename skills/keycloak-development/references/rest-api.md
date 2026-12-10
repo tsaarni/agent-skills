@@ -1,6 +1,6 @@
 # Keycloak REST API recipes
 
-All examples assume the session from SKILL.md: `kc = Keycloak(...)`, `realm`, `A = f"/admin/realms/{realm}"`, `T = f"/realms/{realm}/protocol/openid-connect"`, and `c = {"client_id": ..., "client_secret": ...}` for the client used in token requests.
+All examples assume the session from SKILL.md: `kc = kcd.Keycloak(...)`, `realm`, `A = f"/admin/realms/{realm}"`, `T = f"/realms/{realm}/protocol/openid-connect"`, and `c = {"client_id": ..., "client_secret": ...}` for the client used in token requests.
 
 ## Realms
 
@@ -85,7 +85,7 @@ Client scope protocols: `openid-connect`, `saml`, `docker-v2`, `oid4vc`. Every r
 ```python
 c = {"client_id": "example-client", "client_secret": "example-secret"}
 t = kc.post(f"{T}/token", data={"grant_type": "password", "username": "joe", "password": "joe", "scope": "openid", **c})
-decode(t)                                                     # claims; decode(t, "id_token")
+kcd.decode(t)                                                 # claims; kcd.decode(t, "id_token")
 kc.post(f"{T}/token", data={"grant_type": "client_credentials", **c})
 t2 = kc.post(f"{T}/token", data={"grant_type": "refresh_token", "refresh_token": t["refresh_token"], **c})
 kc.get(f"{T}/userinfo", token=t)
@@ -122,7 +122,7 @@ kc.post(f"{AZ}/policy/user", json={"name": "joe-policy", "users": ["joe"]}).expe
 kc.post(f"{AZ}/permission/resource", json={"name": "example-permission", "resources": ["example-resource"], "policies": ["joe-policy"]}).expect(201)
 kc.get(f"{AZ}/settings")                                      # export authorization settings
 uma = {"grant_type": "urn:ietf:params:oauth:grant-type:uma-ticket", "audience": "example-client", "permission": "example-resource#GET"}
-r = kc.post(f"{T}/token", token=t, data=uma)                  # RPT: decode(r).claims["authorization"]
+r = kc.post(f"{T}/token", token=t, data=uma)                  # RPT: kcd.decode(r).claims["authorization"]
 kc.post(f"{T}/token", token=t, data={**uma, "response_mode": "decision"})   # {"result": true}
 ```
 
@@ -173,11 +173,11 @@ Server-side call paths: attach a debugger as described in the [java-debugging sk
 Each `Keycloak` object targets one URL. Keycloak builds the token issuer and the URLs in its pages from the request URL (without a fixed `KC_HOSTNAME`), so tokens and the SSO cookie from `:8080` are rejected by `:8081` with an issuer mismatch. Use the same public `url` for every node and select the node with `connect_to`:
 
 ```python
-kc0 = Keycloak("http://127.0.0.127:8080")
-kc1 = Keycloak("http://127.0.0.127:8080", connect_to="127.0.0.127:8081")    # same URL, other node
+kc0 = kcd.Keycloak("http://127.0.0.127:8080")
+kc1 = kcd.Keycloak("http://127.0.0.127:8080", connect_to="127.0.0.127:8081")    # same URL, other node
 for k in (kc0, kc1):
     print(k.get(f"{A}/users", params={"username": "joe"}))     # same check on each node
-b = SimpleBrowser(kc0)
+b = kcd.SimpleBrowser(kc0)
 b.authorize(realm, "example-client", secret="example-secret"); b.submit(username="joe", password="joe")
 b.kc = kc1                                                     # same cookies, other node
 b.authorize(realm, "example-client", secret="example-secret")  # SSO session found on the other node

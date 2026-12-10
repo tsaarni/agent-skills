@@ -37,12 +37,13 @@ In scripts, take care with `pgrep -f <name>`: it also matches the shell running 
 Run the driver in a pysess session (see the [pysess skill](../pysess/SKILL.md)).
 The first run installs JPype (pinned in `JPYPE_REQUIREMENT`) into the shared pysess venv `java-debugging`, which needs network access and a longer timeout.
 JPype finds the JDK from `JAVA_HOME` or `java` on `PATH`; it needs a full JDK (module `jdk.jdi`).
+The driver is imported as module `jdid`; use its names as `jdid.Name` (e.g. `jdid.Jdi`, `jdid.JInt`).
 
 ```bash
-pysess new -n jdi -t 120 -c 'pysess.import_file("<skill-dir>/scripts/jdi_driver.py")'
+pysess new -n jdi -t 120 -c 'pysess.import_file("<skill-dir>/scripts/jdi_driver.py", name="jdid")'
 pysess exec jdi -t 30 <<'EOF'
 import urllib.request, urllib.error
-j = Jdi("localhost:5005")
+j = jdid.Jdi("localhost:5005")
 def get(path):
     try:
         with urllib.request.urlopen("http://127.0.0.1:8080" + path, timeout=120) as r:
@@ -52,7 +53,7 @@ def get(path):
 EOF
 ```
 
-A process can start only one JVM. After editing the driver, `j.close()` and import the file again (`pysess exec jdi -c 'pysess.import_file(jdi_driver.__file__)'`); the JVM keeps running. `pysess cancel` interrupts waits and method calls; the call itself still finishes in the target.
+A process can start only one JVM. After editing the driver, `j.close()` and import the file again (`pysess exec jdi -c 'pysess.import_file(jdid.__file__, name="jdid")'`); the JVM keeps running. `pysess cancel` interrupts waits and method calls; the call itself still finishes in the target.
 
 ## Events and hits
 
@@ -110,7 +111,7 @@ Iterating ends with the hits resumed: inspect each hit inside the loop. `list(ev
 | `j.redefine("C", "C.class")` | Hot swap: changed method bodies take effect at once; adding methods fails. |
 | `j.resume()`, `j.close()` | Resume all threads; detach. |
 | `j.vm`, `j.erm`, `j.wait(timeout)` | Raw `VirtualMachine` and `EventRequestManager`; hits of requests created with raw JDI. |
-| `call_tree(ev.hits)` | Indented call tree per thread from `calls=` hits. |
+| `jdid.call_tree(ev.hits)` | Indented call tree per thread from `calls=` hits. |
 
 ## Values and method calls
 
@@ -118,11 +119,11 @@ Iterating ends with the hits resumed: inspect each hit inside the loop. `list(ev
 - `o.name` reads a field; `o.name(args)` calls a method in the thread of the hit the object came from. When a field and a method have the same name (`HashMap.size`), the method wins: read the field with `o._field("size")`.
 - `o._fields()` reads all fields, `o._set(name, value)` (or `o.name = value`) assigns, `o._type` is the class name, `o._id` the object id. Equal ids mean the same object (`o1 == o2`); no code runs to get them.
 - `repr(o)` shows `<type#id>` (enums add the constant name) and runs no code; call `o.toString()` for the Java string.
-- The object model follows JPype, so JPype habits apply: `o.method(args)`, `o.field`, arrays with `len`/index/slices, `h.cls("java.util.HashMap")()` like `JClass("java.util.HashMap")()`, and JPype's casts (`JInt`, `JLong`, `JShort`, `JByte`, `JChar`, `JFloat`, `JDouble`, `JBoolean`, `JString`, loaded by the driver) to select an overload: `sb.append(JInt(1))`.
-- Arguments convert from Python: `str`, `int` (prefers `int`, then `long`), `float`, `bool`, `None`, `Obj`; numbers are boxed for `Object` parameters (a cast boxes as its type: `map.put("k", JLong(5))`). Ambiguous overloads raise `TypeError` listing the JNI signatures: cast an argument, or pass `_sig="(I)Ljava/lang/String;"`.
-- Unlike JPype, strings come back as `str` and boxed numbers as `int`/`float`/`bool`. The box type is lost: pass `JLong(v)` to give a `Long` back to Java.
-- `from java.lang import System` and `jpype.JClass(...)` are JPype's own JVM inside the debugger, not the target: `System.getProperty("user.dir")` returns the debugger's value. Reach the target only through `j` and hits (`h.cls("java.lang.System")`).
-- An exception thrown by the called method raises `JavaException` (`.type`, `.message`, `.obj`).
+- The object model follows JPype, so JPype habits apply: `o.method(args)`, `o.field`, arrays with `len`/index/slices, `h.cls("java.util.HashMap")()` like `JClass("java.util.HashMap")()`, and JPype's casts (`jdid.JInt`, `jdid.JLong`, `jdid.JShort`, `jdid.JByte`, `jdid.JChar`, `jdid.JFloat`, `jdid.JDouble`, `jdid.JBoolean`, `jdid.JString`, loaded by the driver) to select an overload: `sb.append(jdid.JInt(1))`.
+- Arguments convert from Python: `str`, `int` (prefers `int`, then `long`), `float`, `bool`, `None`, `Obj`; numbers are boxed for `Object` parameters (a cast boxes as its type: `map.put("k", jdid.JLong(5))`). Ambiguous overloads raise `TypeError` listing the JNI signatures: cast an argument, or pass `_sig="(I)Ljava/lang/String;"`.
+- Unlike JPype, strings come back as `str` and boxed numbers as `int`/`float`/`bool`. The box type is lost: pass `jdid.JLong(v)` to give a `Long` back to Java.
+- `from java.lang import System` and `jdid.jpype.JClass(...)` are JPype's own JVM inside the debugger, not the target: `System.getProperty("user.dir")` returns the debugger's value. Reach the target only through `j` and hits (`h.cls("java.lang.System")`).
+- An exception thrown by the called method raises `jdid.JavaException` (`.type`, `.message`, `.obj`).
 - Objects returned by calls are kept from garbage collection until the hit resumes. Objects from `j.instances()` have no thread: `h.bind(o)` before calling methods.
 - Static calls: `h.cls("java.lang.System").identityHashCode(o)`. `h.cls` loads a class that is not loaded yet with `Class.forName(name, true, <system class loader>)`; classes of other classloaders must already be loaded.
 
@@ -134,7 +135,7 @@ with j.events("com.example.Cache.get", "com.example.Db.load", run=lambda: get("/
 
 with j.events(calls="com.example.*", suspend="none", run=lambda: get("/x")) as ev:
     hits = list(ev)                     # iterate: hits that were not taken are dropped on close
-print(call_tree(hits))                  # every call of com.example classes, with return values
+print(jdid.call_tree(hits))             # every call of com.example classes, with return values
 ```
 
 Each method event crosses JDWP (about 0.5 ms per event with `suspend="none"`): narrow the class pattern, and filter by `thread=` when other requests run.

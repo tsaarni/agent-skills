@@ -1,15 +1,13 @@
 """PostgreSQL from a pysess session through one long-running psql. Usage: see
 keycloak-development references/database.md.
 
-api() prints the API: signatures and docstring summaries; help(name) shows the details.
-
 The driver starts the psql command you give it (local, kubectl exec -i, docker exec -i, ssh ...)
 and writes SQL and psql meta-commands to its stdin, so session state (transactions, SET, temp
 tables, \\c, psql variables) is kept between calls and nothing needs quoting for a remote shell.
 
-Stdlib only. Import it with `pysess.import_file("psql_driver.py")`: it runs as its own module
-and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running the
-file in the session's globals instead does not let caller variables shadow them.
+Stdlib only. Import it with `pysess.import_file("psql_driver.py", name="psqld")` and use
+`psqld.Psql`. Imports are aliased (`_json`), so running the file in the session's globals
+instead does not let caller variables shadow them.
 
 Checks (run after editing):
     uvx ruff format --line-length 100 psql_driver.py
@@ -21,21 +19,19 @@ from __future__ import annotations
 
 import datetime as _datetime
 import decimal as _decimal
-import inspect as _inspect
 import json as _json
 import os as _os
 import re as _re
 import secrets as _secrets
 import shlex as _shlex
 import subprocess as _subprocess
-import sys as _sys
 import threading as _threading
 import time as _time
 import weakref as _weakref
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-__all__ = ["Output", "Psql", "PsqlExited", "Rows", "SqlError", "api"]
+__all__ = ["Output", "Psql", "PsqlExited", "Rows", "SqlError"]
 
 _PREVIEW = 300
 _MIN_PSQL = 130000  # \warn and \g (options) need psql 13
@@ -576,69 +572,3 @@ class Psql:
         self._calls = 0
         self._pset = None
         self._start()
-
-
-_API = (Psql, Output, Rows, SqlError, PsqlExited)
-
-
-def _summary(obj: Any) -> str:
-    return ((_inspect.getdoc(obj) or "").splitlines() or [""])[0]
-
-
-def _signature(obj: Any) -> str:
-    try:
-        sig = _inspect.signature(obj)
-    except (TypeError, ValueError):
-        return "(...)"
-    params = [
-        p.replace(annotation=_inspect.Parameter.empty)
-        for p in sig.parameters.values()
-        if p.name not in ("self", "cls")
-    ]
-    ret = sig.return_annotation
-    text = str(sig.replace(parameters=params, return_annotation=_inspect.Signature.empty))
-    return text + (f" -> {ret}" if ret is not _inspect.Signature.empty and ret != "None" else "")
-
-
-def _driver_api(name: Any = None) -> None:
-    """Print this driver's API; api() calls it for every loaded driver."""
-    for obj in [name] if name is not None else _API:
-        print(f"{obj.__name__}{_signature(obj)}  # {_summary(obj)}")
-        if not isinstance(obj, type):
-            continue
-        seen: set[str] = set()
-        for cls in obj.__mro__:
-            if cls in (object, list, Exception, BaseException, RuntimeError):
-                break
-            for attr, member in vars(cls).items():
-                if attr.startswith("_") or attr in seen:
-                    continue
-                seen.add(attr)
-                if isinstance(member, property):
-                    print(f"  .{attr}  # {_summary(member)}")
-                elif callable(member):
-                    print(f"  .{attr}{_signature(member)}  # {_summary(member)}")
-
-
-def api(name: Any = None) -> None:
-    """Print the driver API: signatures and one-line summaries.
-
-    api(Psql) prints one class; help(Psql.run) shows the details.
-    With several drivers imported (pysess.import_file), api() lists each driver, and api(name) uses
-    the driver that defines name.
-    """
-    # Every loaded driver module has _driver_api(); the same code is in each driver.
-    drivers = {
-        getattr(m, "__name__", ""): f
-        for m in list(_sys.modules.values())
-        if callable(f := getattr(m, "__dict__", {}).get("_driver_api"))
-    }
-    if name is not None:
-        drivers.get(getattr(name, "__module__", "") or "", _driver_api)(name)
-        return
-    if len(drivers) <= 1:
-        _driver_api()
-        return
-    for mod, show in drivers.items():
-        print(f"# {mod}")
-        show()

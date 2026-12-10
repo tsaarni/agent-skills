@@ -7,15 +7,14 @@ Use it for what Admin and Account REST do not show: stored credentials (OTP secr
 ## Start psql
 
 ```bash
-pysess new -n pg -c 'pysess.import_file("<skill-dir>/scripts/psql_driver.py")'
+pysess new -n pg -c 'pysess.import_file("<skill-dir>/scripts/psql_driver.py", name="psqld")'
 pysess exec pg <<'EOF'
-api()                    # the driver API; details: help(Psql.run)
-db = Psql(["kubectl", "exec", "-i", "deploy/postgres", "--", "psql", "-U", "keycloak", "-d", "keycloak"])
+db = psqld.Psql(["kubectl", "exec", "-i", "deploy/postgres", "--", "psql", "-U", "keycloak", "-d", "keycloak"])
 db.query("select name, enabled from realm")
 EOF
 ```
 
-`Psql(cmd)` runs the command that starts psql, as you would type it. Only the command differs between environments:
+`psqld.Psql(cmd)` runs the command that starts psql, as you would type it. Only the command differs between environments:
 
 | Where | cmd |
 |---|---|
@@ -44,7 +43,7 @@ print(rows)                               # as a table
 - `query(sql)` runs one statement and returns `Rows`, a list of dicts with Python values: integers → `int`, `numeric` → `Decimal`, `real`/`double precision` → `float`, `boolean` → `bool`, `json`/`jsonb` → parsed, `timestamp` → `datetime`, `date` → `date`, `bytea` → `bytes`, NULL → `None`. Other types (text, uuid, arrays, intervals) and values that don't parse (`'infinity'`) stay the text psql prints. `rows.types` has the PostgreSQL types. Cast to `::text` to get psql's text, and to `::json` to parse JSON stored in a text column. Errors raise `SqlError` (`e.sqlstate`, e.g. `42P01`). `INSERT`/`UPDATE ... RETURNING` returns the rows, and without `RETURNING`, `rows.status` and `rows.rowcount` tell what changed. If you pass several statements, all of them run and the rows come from the last one.
 - Keyword arguments become psql variables for that call: `:'name'` is an SQL literal, `:"name"` an identifier, `:name` the plain text. Pass values this way instead of formatting them into the SQL. NULL cannot be passed: write `NULL` in the SQL.
 - Statements autocommit, as in psql. After an error inside `begin`, statements fail with `current transaction is aborted` until `rollback`.
-- Each call has a timeout (default 30 s, `Psql(..., timeout=)` or `timeout=` per call). On timeout, the driver cancels the statement with `pg_cancel_backend` from a second psql started with `cmd`. `run()` then returns an `Output` with `timed_out` set, and `query()` raises `SqlError` with sqlstate `57014`. A statement waiting for a lock held by Keycloak ends the same way. Keep the session free during long statements with `f = pysess.bg(db.query, sql, timeout=600)` and stop them with `db.cancel()`.
+- Each call has a timeout (default 30 s, `psqld.Psql(..., timeout=)` or `timeout=` per call). On timeout, the driver cancels the statement with `pg_cancel_backend` from a second psql started with `cmd`. `run()` then returns an `Output` with `timed_out` set, and `query()` raises `SqlError` with sqlstate `57014`. A statement waiting for a lock held by Keycloak ends the same way. Keep the session free during long statements with `f = pysess.bg(db.query, sql, timeout=600)` and stop them with `db.cancel()`.
 - psql runs inside the container for the kubectl and docker commands, so `\i`, `\copy` and `\o file` use files there.
 - Do not use `\set ON_ERROR_STOP on`: psql exits at the next error (`PsqlExited`, then `db.restart()` starts a new connection). Avoid `\q`, `\watch` and interactive commands (`\password`, `\e`). An unterminated quote makes the call time out, and the driver restarts psql, so session state is lost.
 - psql exits when the pysess session ends. `db.close()` ends it right away.
@@ -73,7 +72,7 @@ creds = db.query("""
     order by c.priority""", realm=realm, username="joe")
 print(creds)
 otp = next(c for c in creds if c["type"] == "otp")
-otp["credential_data"], otp["secret_data"]["value"]   # TOTP(value) in kc_driver
+otp["credential_data"], otp["secret_data"]["value"]   # kcd.TOTP(value) in kc_driver
 ```
 
 ## Local user entity, attributes and links

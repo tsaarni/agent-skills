@@ -1,6 +1,8 @@
 """Drive headless Delve (dlv --headless --api-version=2) via JSON-RPC from a pysess session.
 
-Usage: see go-debugging SKILL.md.
+Usage (see go-debugging SKILL.md):
+    pysess new -n dlv -c 'pysess.import_file("<skill-dir>/scripts/dlv_driver.py", name="dlvd")'
+    pysess exec dlv -c 'd = dlvd.Dlv("127.0.0.1:2345")'
 Delve's API v2 speaks newline-delimited JSON-RPC 1.0 over TCP, so responses are
 structured JSON rather than scraped terminal prompts.
 

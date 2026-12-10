@@ -1,15 +1,13 @@
 """OpenBao / HashiCorp Vault from a pysess session. Usage: see openbao-development SKILL.md.
 
-api() prints the API: signatures and docstring summaries; help(name) shows the details.
-
 Covers what is repeated on every call or easy to get wrong by hand: one-line responses with
 cleaned-up errors, LIST/SCAN, switching identity, Transit base64 + associated_data + batch
 results, and call counting from Prometheus metrics. Everything else is plain bao.get/post/...
 with OpenBao REST paths (reference snippets in SKILL.md).
 
-Stdlib only. Import it with `pysess.import_file("bao_driver.py")`: it runs as its own module
-and only `__all__` is assigned in the session. Imports are aliased (`_json`), so running the
-file in the session's globals instead does not let caller variables shadow them.
+Stdlib only. Import it with `pysess.import_file("bao_driver.py", name="baod")` and use
+`baod.Bao`. Imports are aliased (`_json`), so running the file in the session's globals
+instead does not let caller variables shadow them.
 
 Checks (run after editing):
     uvx ruff format --line-length 100 bao_driver.py
@@ -22,11 +20,9 @@ from __future__ import annotations
 import base64 as _base64
 import collections as _collections
 import contextlib as _contextlib
-import inspect as _inspect
 import json as _json
 import re as _re
 import ssl as _ssl
-import sys as _sys
 import urllib.error as _urlerror
 import urllib.parse as _urlparse
 import urllib.request as _urlrequest
@@ -34,7 +30,7 @@ from collections.abc import Generator
 from email.message import Message as _Message
 from typing import Any
 
-__all__ = ["Bao", "BatchError", "Counts", "HTTPError", "Metrics", "Response", "api"]
+__all__ = ["Bao", "BatchError", "Counts", "HTTPError", "Metrics", "Response"]
 
 _PREVIEW = 300
 _List = list  # Bao.list() shadows the builtin inside the class body (annotations)
@@ -411,75 +407,3 @@ class Metrics(dict):
             if match:
                 out[f"{match[1]} {match[2].replace('_', '/').rstrip('/')}"] = int(value)
         return out
-
-
-# api()
-
-_API: list[Any] = [Bao, Response, Metrics, Counts, BatchError, HTTPError]
-
-
-def _summary(obj: Any) -> str:
-    return ((_inspect.getdoc(obj) or "").splitlines() or [""])[0]
-
-
-def _signature(obj: Any) -> str:
-    try:
-        sig = _inspect.signature(obj)
-    except (TypeError, ValueError):
-        return "(...)"
-    params = [
-        p.replace(annotation=_inspect.Parameter.empty)
-        for p in sig.parameters.values()
-        if p.name not in ("self", "cls")
-    ]
-    ret = sig.return_annotation
-    text = str(sig.replace(parameters=params, return_annotation=_inspect.Signature.empty))
-    text += f" -> {ret}" if ret is not _inspect.Signature.empty and ret != "None" else ""
-    return text.replace("_List[", "list[")
-
-
-def _driver_api(name: Any = None) -> None:
-    """Print this driver's API; api() calls it for every loaded driver."""
-    for obj in [name] if name is not None else _API:
-        print(f"{obj.__name__}{_signature(obj)}  # {_summary(obj)}")
-        if not isinstance(obj, type):
-            continue
-        seen: set[str] = set()
-        for cls in obj.__mro__:
-            if cls in (object, dict, _collections.Counter, Exception, BaseException):
-                break
-            for attr, member in vars(cls).items():
-                if attr.startswith("_") or attr in seen:
-                    continue
-                seen.add(attr)
-                if isinstance(member, property):
-                    print(f"  .{attr}  # {_summary(member)}")
-                elif isinstance(member, (classmethod, staticmethod)):
-                    fn = member.__func__
-                    print(f"  .{attr}{_signature(fn)}  # {_summary(fn)}")
-                elif callable(member):
-                    print(f"  .{attr}{_signature(member)}  # {_summary(member)}")
-
-
-def api(name: Any = None) -> None:
-    """Print the driver API: signatures and one-line summaries.
-
-    api(Bao) prints one class; help(Bao.encrypt) shows the details.
-    With several drivers imported (pysess.import_file), api() lists each driver, and api(name) uses
-    the driver that defines name.
-    """
-    # Every loaded driver module has _driver_api(); the same code is in each driver.
-    drivers = {
-        getattr(m, "__name__", ""): f
-        for m in list(_sys.modules.values())
-        if callable(f := getattr(m, "__dict__", {}).get("_driver_api"))
-    }
-    if name is not None:
-        drivers.get(getattr(name, "__module__", "") or "", _driver_api)(name)
-        return
-    if len(drivers) <= 1:
-        _driver_api()
-        return
-    for mod, show in drivers.items():
-        print(f"# {mod}")
-        show()

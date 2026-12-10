@@ -76,18 +76,19 @@ Load testing with the echoclient Go SDK: [references/load-testing.md](./referenc
 Talk to OpenBao / Vault from a `pysess` session (see the [pysess skill](../pysess/SKILL.md)) with [scripts/bao_driver.py](./scripts/bao_driver.py) (stdlib only). Use it for all REST calls instead of curl or httpie. The driver keeps only what repeats on every call or is easy to get wrong: one-line responses, switching identity, Transit encoding, metrics deltas. Everything else is a plain call; see the reference below.
 
 ```bash
-pysess new -n bao -c 'pysess.import_file("<skill-dir>/scripts/bao_driver.py")'
+pysess new -n bao -c 'pysess.import_file("<skill-dir>/scripts/bao_driver.py", name="baod")'
 pysess exec bao <<'EOF'
-api()                                          # the driver API; details: help(name)
-bao = Bao("http://127.0.0.1:8200", token="root")   # paths relative to /v1/
+bao = baod.Bao("http://127.0.0.1:8200", token="root")   # paths relative to /v1/
 ct = bao.encrypt("k", "secret", aad="tenant-1")  # base64 handled; list = batch_input
-bao.decrypt("k", ct, aad="tenant-1")           # b'secret'; HTTPError on failure
+bao.decrypt("k", ct, aad="tenant-1")           # b'secret'; baod.HTTPError on failure
 sa = bao.login("auth/kubernetes/login", role="r", jwt=sa_token)   # client with the login token
 with bao.counting() as n: ...                  # route metrics delta, e.g. {"update transit": 2}
 EOF
 ```
 
-Responses never raise on 4xx/5xx; repr shows status, path and `errors` (go-multierror text cleaned). Check setup steps with `.expect(...)`. After editing the driver, import it again with `pysess exec bao -c 'pysess.import_file(bao_driver.__file__)'` and create the objects again.
+The driver is imported as module `baod`; use its names as `baod.Name` (`baod.Bao`, `except baod.HTTPError`); `help(baod.Name)` shows the details.
+
+Responses never raise on 4xx/5xx; repr shows status, path and `errors` (go-multierror text cleaned). Check setup steps with `.expect(...)`. After editing the driver, import it again with `pysess exec bao -c 'pysess.import_file(baod.__file__, name="baod")'` (same `name`, or a second module is created) and create the objects again.
 
 Reference (plain calls, `bao` from above):
 

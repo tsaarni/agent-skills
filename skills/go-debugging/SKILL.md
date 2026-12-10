@@ -43,11 +43,11 @@ runagent run -n dlv-target -- dlv attach $PID \
 
 ## Drive Delve from `pysess`
 
-Load [scripts/dlv_driver.py](./scripts/dlv_driver.py) into a `pysess` session (see [pysess](../pysess/SKILL.md)):
+Load [scripts/dlv_driver.py](./scripts/dlv_driver.py) into a `pysess` session (see [pysess](../pysess/SKILL.md)). It is imported as module `dlvd`; use its names as `dlvd.Name` (e.g. `dlvd.Dlv`):
 
 ```bash
-pysess new -n dlv -c 'pysess.import_file("<skill-dir>/scripts/dlv_driver.py")'
-pysess exec dlv -c 'd = Dlv("127.0.0.1:2345")'
+pysess new -n dlv -c 'pysess.import_file("<skill-dir>/scripts/dlv_driver.py", name="dlvd")'
+pysess exec dlv -c 'd = dlvd.Dlv("127.0.0.1:2345")'
 ```
 
 | Call | Does |

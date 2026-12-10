@@ -241,13 +241,12 @@ To run OpenLDAP in Kind or Docker (image, directory content, certificates, TLS k
 
 ## REST API and Login Flows (Python driver)
 
-Call the Admin REST API, token endpoints and login pages from a `pysess` session (see the [pysess skill](../pysess/SKILL.md)) with [scripts/kc_driver.py](./scripts/kc_driver.py) (stdlib only). It keeps the admin token, cookies and OTP state between steps. `Keycloak` works like `requests` with Keycloak REST paths; `SimpleBrowser` posts the login pages' forms like a browser, without JavaScript.
+Call the Admin REST API, token endpoints and login pages from a `pysess` session (see the [pysess skill](../pysess/SKILL.md)) with [scripts/kc_driver.py](./scripts/kc_driver.py) (stdlib only). It keeps the admin token, cookies and OTP state between steps. `Keycloak` works like `requests` with Keycloak REST paths; `SimpleBrowser` posts the login pages' forms like a browser, without JavaScript. The driver is imported as module `kcd`: use its names as `kcd.Name` (`kcd.Keycloak`, `kcd.SimpleBrowser`); `help(kcd.Name)` shows the details.
 
 ```bash
-pysess new -n kc -c 'pysess.import_file("<skill-dir>/scripts/kc_driver.py")'
+pysess new -n kc -c 'pysess.import_file("<skill-dir>/scripts/kc_driver.py", name="kcd")'
 pysess exec kc <<'EOF'
-api()                                              # the driver API, one line per call; details: help(name)
-kc = Keycloak("http://keycloak.127-0-0-1.nip.io:8080")   # admin/admin; paths under /admin/ get the admin token
+kc = kcd.Keycloak("http://keycloak.127-0-0-1.nip.io:8080")   # admin/admin; paths under /admin/ get the admin token
 realm = "example-realm"
 A = f"/admin/realms/{realm}"                       # Admin REST base of the realm
 T = f"/realms/{realm}/protocol/openid-connect"     # OIDC endpoints of the realm
@@ -259,15 +258,15 @@ user_id = kc.post(f"{A}/users", json={"username": "joe", "enabled": True, "email
     "firstName": "Joe", "lastName": "Average",
     "credentials": [{"type": "password", "value": "joe", "temporary": False}]}).expect(201).id
 t = kc.post(f"{T}/token", data={"grant_type": "password", "username": "joe", "password": "joe", **c})
-decode(t)                                          # claims of the access token
-b = SimpleBrowser(kc)
+kcd.decode(t)                                      # claims of the access token
+b = kcd.SimpleBrowser(kc)
 b.authorize(realm, "example-client", secret="example-secret")   # <Page login-login 200 ...>
 b.submit(username="joe", password="joe")           # <Callback http://localhost/cb {... 'code': ...}>
 b.tokens()
 EOF
 ```
 
-Responses never raise on 4xx/5xx; their `repr` shows status, path and the start of the body. Check setup steps with `.expect(...)` so that a failed step stops there. After editing `kc_driver.py`, import it again with `pysess exec kc -c 'pysess.import_file(kc_driver.__file__)'` and create the objects again. To use the psql or JDI driver in the same session, call `pysess.import_file()` for each; `api()` then lists every driver.
+Responses never raise on 4xx/5xx; their `repr` shows status, path and the start of the body. Check setup steps with `.expect(...)` so that a failed step stops there. After editing `kc_driver.py`, import it again with `pysess exec kc -c 'pysess.import_file(kcd.__file__, name="kcd")'` (pass the same `name`, otherwise a second module is created) and create the objects again. To use the psql or JDI driver in the same session, import each with `pysess.import_file(..., name=...)` (`psqld` for the psql driver, `jdid` for the JDI driver).
 
 Read before writing code for:
 - Realms, users, roles, groups, clients, client scopes, token grants, introspection, logout, UMA, events, token lifespan / not-before / brute force tests, several nodes: [references/rest-api.md](./references/rest-api.md)
