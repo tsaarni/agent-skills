@@ -65,6 +65,16 @@ Debug and profile with the [go-debugging skill](../go-debugging/SKILL.md): headl
 
 VS Code: `program: "${workspaceFolder}"`, args: `["server", "-dev", "-dev-root-token-id=root", "-log-level=debug"]`.
 
+## Audit Log
+
+API creation of audit devices is disabled. Add to the server config (applied on start or SIGHUP):
+
+```hcl
+audit "file" "stdout" {
+  options { file_path = "stdout" }
+}
+```
+
 ## Load Testing
 
 Load testing with the echoclient Go SDK: [references/load-testing.md](./references/load-testing.md).
