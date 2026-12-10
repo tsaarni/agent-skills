@@ -47,11 +47,9 @@ def install_prompts(prompt_skills: list[tuple[Path, dict[str, str], str]]) -> No
             old.unlink()
 
     for skill, fields, body in prompt_skills:
-        # Kiro prompt (.md) — JSON strings are valid YAML 1.2.
-        fm = [f"description: {json.dumps(fields['description'])}"]
-        if "argument-hint" in fields:
-            fm.append(f"argument-hint: {json.dumps(fields['argument-hint'])}")
-        (kiro_dir / f"{skill.name}.md").write_text("---\n" + "\n".join(fm) + "\n---\n" + body)
+        # Kiro prompt (.md) — Kiro declines a call with arguments unless the body has $ARGUMENTS.
+        prompt = body.lstrip("\n").rstrip("\n") + "\n\nCommand arguments: $ARGUMENTS\n"
+        (kiro_dir / f"{skill.name}.md").write_text(prompt)
 
         # Gemini command (.toml) — JSON strings are valid TOML.
         prompt = body.rstrip("\n") + "\n\nCommand arguments: {{args}}\n"
