@@ -58,7 +58,7 @@ Private list, not in this repo: section A of `~/storage/memory/tasks/MaintainDep
 4. New commit → CI reruns; tell user to recheck later (offer "list" again).
 
 ## "diagnose N" (CI failed)
-- Read-only: `~/work/agent-skills/prompts/my-diagnose-ci.md` (PR N, repo R). Report class (PR-caused / flaky / infra) + evidence. `skipped>0` = tests never ran.
+- Read-only: `~/work/agent-skills/skills/my-diagnose-ci/SKILL.md` (PR N, repo R). Report class (PR-caused / flaky / infra) + evidence. `skipped>0` = tests never ran.
 - Propose: flaky/infra → rerun (`gh run rerun <id> -R R --failed`, with OK); PR-caused → manual fix PR, or `@dependabot ignore this major version` (closes PR). No code changes w/o request.
 
 ## Other

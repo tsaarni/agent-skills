@@ -1,11 +1,12 @@
 ---
-description: Analyze failed GitHub Actions CI runs of a PR, or recent failures across a repo, and classify root causes (PR-caused, flaky, infra, ...).
+name: my-diagnose-ci
+description: "Analyze failed GitHub Actions CI runs of a PR, or recent failures across a repo, and classify root causes (PR-caused, flaky, infra, ...)."
+disable-model-invocation: true
 argument-hint: "[PR number/URL | recent [branch] [workflow]] [owner/repo]"
 ---
-
 # Analyze GitHub CI failures
 
-Arguments: $ARGUMENTS
+Arguments are the text supplied after the command.
 
 Shell variables may not persist between commands. Set them again in each command, or chain the commands with `&&`.
 

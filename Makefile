@@ -1,11 +1,7 @@
 .PHONY: install backup
 
 install:
-	@gemini/install.sh
-	@kiro/install.sh
-	@pi-coding-agent/install.sh
-	@copilot/install.sh
-	@claude/install.sh
+	@uv run --no-project python install.py
 
 backup:
 	@gemini/backup.sh

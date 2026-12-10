@@ -1,11 +1,12 @@
 ---
+name: my-map-codebase
 description: Create an evidence-backed architecture overview of the current codebase
+disable-model-invocation: true
 argument-hint: "[focus or subproject]"
 ---
-
 Produce a compact, evidence-backed architecture overview of the current codebase, for LLM consumption and security review.
 
-Focus: $ARGUMENTS (if empty, the whole repository)
+Focus: use the text supplied after the command; if empty, use the whole repository.
 
 Output directory, set it again in each shell command that uses it:
 `O=$HOME/.local/state/agent-output/$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null | tr / _ | grep . || basename "$PWD")`
