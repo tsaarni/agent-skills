@@ -1,17 +1,15 @@
 # Writing CodeQL queries
 
-All templates compiled and ran with CodeQL 2.27.6. Pass the text to `q.run(...)`, or save it as a `.ql` file.
-
 ## Find existing queries first
 
-Stock queries live in `~/.codeql/packages/codeql/<lang>-queries/<version>/`. Each `.ql` has metadata (`@id`, `@precision`, `@tags`) and a `.qhelp` file next to it. Read the `.ql` to see what it really matches: zero results can mean the query is narrower than its name.
+Stock queries: `~/.codeql/packages/codeql/<lang>-queries/<version>/`.
 
 ```bash
 grep -rl "@tags.*exceptions\|@id java/.*catch" ~/.codeql/packages/codeql/java-queries/*/   # by tag or id
-codeql resolve queries codeql/java-queries:codeql-suites/java-security-and-quality.qls       # queries of a suite
+gh codeql resolve queries codeql/<lang>-queries:codeql-suites/<lang>-security-and-quality.qls   # queries of a suite (java, go, python)
 ```
 
-Low precision queries are in no suite. Select them by id in a suite file and pass the file to `q.analyze(...)`:
+Low precision queries by id, for `q.analyze("suite.qls")`:
 
 ```yaml
 - import: codeql-suites/java-security-and-quality.qls
@@ -26,9 +24,20 @@ Low precision queries are in no suite. Select them by id in a suite file and pas
 
 Or include by tag: `- include: {tags contain: exceptions}`.
 
-## Exploring the code (no data flow)
+Sweep all problem queries except doc/style noise, then filter alerts by path and rule:
 
-Exploration queries compile in about half the time of data flow queries. Select the elements; the driver shows each as `text @ file:line`.
+```yaml
+- queries: .
+  from: codeql/java-queries
+- include:
+    kind: [problem, path-problem]
+- exclude:
+    query path: [/^experimental\/.*/, /^utils\/.*/, /^Metrics\/.*/]   # utils/: model generator debug output
+- exclude:
+    tags contain: [documentation, readability]
+```
+
+## Exploring the code (no data flow)
 
 ```ql
 import java
@@ -58,11 +67,13 @@ where not exists(e.getType())
 select e, "bare except"
 ```
 
-To get a library class's predicates, read its `.qll` under `~/.codeql/packages/codeql/<lang>-all/<version>/`, e.g. `semmle/code/java/Statement.qll` for `CatchClause`.
+Library predicates: `~/.codeql/packages/codeql/<lang>-all/<version>/`, e.g. `semmle/code/java/Statement.qll`.
+
+Go: `ReturnStmt.getNumExpr()`/`getAnExpr()` (there is no `getAResult()`); field reads: `Ident.refersTo(Field f)`.
 
 ## Problem query (for analyze and SARIF)
 
-`q.run()` needs no metadata. `q.analyze()` needs at least `@kind`, `@id`, `@problem.severity`:
+`q.analyze()` needs `@kind`, `@id`, `@problem.severity` (`q.run()` none):
 
 ```ql
 /**
@@ -83,10 +94,7 @@ select ts, "New exception thrown without the caught exception as cause."
 
 ## Taint tracking (path query)
 
-Check the source and sink predicates on their own before the full query:
-`q.run(text, predicate="isSource")` and `predicate="isSink"` list the matched nodes. If either is empty, the flow query returns nothing whatever the flow is.
-
-`q.run()` returns only the end points of a path; `q.analyze(path_to_ql)` returns `Alert.path` with every step.
+Check `q.run(text, predicate="isSource")` / `"isSink"` first. `q.analyze(path_to_ql)` gives `Alert.path` steps.
 
 Java:
 
@@ -208,11 +216,9 @@ where Flow::flowPath(src, sink)
 select sink.getNode(), src, sink, "Value from $@ is logged.", src.getNode(), "environment"
 ```
 
-Add `predicate isBarrier(DataFlow::Node n) { ... }` to the config to stop flow at sanitizers (e.g. a hashing or masking call).
-
 ## When a taint query finds nothing
 
-Taint is lost silently where CodeQL has no model of a library method, and a sink can fail to match because of a type check. Find out where it stops before concluding there is no flow:
+Find where taint stops:
 
 1. Count sources and sinks: `q.run(text, predicate="isSource")`, `predicate="isSink"`.
 2. List every node the taint reaches, with a copy of the config whose sink is any node:
@@ -230,7 +236,7 @@ where AnyFlow::flowTo(n) and n.getLocation().getFile().getRelativePath().matches
 select n, n.getLocation().getFile().getBaseName(), n.getLocation().getStartLine()
 ```
 
-The last reached node in the code shows where the flow ends. Typical causes and fixes:
+Typical causes:
 
 - An unmodelled library call (an encoder or a codec of a framework): add an `isAdditionalFlowStep`, e.g. argument to result of static library methods:
 
@@ -247,7 +253,7 @@ predicate isAdditionalFlowStep(DataFlow::Node a, DataFlow::Node b) {
 
 ## Call graphs (diagrams and invariant checks)
 
-The call graph answers "what can this entry point reach", e.g. which public methods end in a network call, or which code may run inside a lock. A lambda body is a separate callable: the stock call graph does not connect the method that creates a lambda to its body when the lambda is passed to library code (`computeIfAbsent`, a client's `call(...)`, streams). Add that edge yourself, and decide whether a lambda runs now or later: e.g. treat `Supplier`s that are stored or returned as deferred and leave them out.
+The stock call graph does not connect a method to a lambda it passes to library code (`computeIfAbsent`, streams, client `call(...)`); add that edge, and leave out deferred lambdas (stored or returned `Supplier`s).
 
 ```ql
 import java
@@ -286,11 +292,108 @@ where edge(a, b) and onPath(a) and onPath(b)
 select name(a), name(b)
 ```
 
-The rows are the edges: draw them as a diagram, or print them as Mermaid / Graphviz (`a --> b`). Pruning with `onPath` keeps the graph small. For an invariant ("entry points never reach X"), select `entry(e) and target(t) and edge+(e, t)` and expect no rows; then plant a violation to check that the query sees it.
+Rows are edges (Mermaid `a --> b`). Invariant "entry never reaches X": select `entry(e) and target(t) and edge+(e, t)`, expect no rows.
+
+## Invariant: nothing runs after an error is recorded
+
+Error recorded into a status object, then execution continues (Go; adapt `isErrorCall`):
+
+```ql
+import go
+
+predicate isErrorCall(CallExpr c) {
+  c.getTarget().getName() = ["AddError", "AddErrorf"]
+  or
+  c.getTarget().getName() = "AddCondition" and
+  c.getAnArgument().(SelectorExpr).getSelector().getName() = "ConditionFalse"
+}
+
+predicate isErrorCallStmt(Stmt n) { isErrorCall(n.(ExprStmt).getExpr()) }
+
+/** For else-if chains, the outermost if statement. */
+IfStmt outerIf(IfStmt ifs) {
+  if exists(IfStmt p | p.getElse() = ifs)
+  then result = outerIf(any(IfStmt p | p.getElse() = ifs))
+  else result = ifs
+}
+
+/** The statement that runs after s when s falls through, out of if/else and switch-case blocks. */
+Stmt fallsThroughTo(Stmt s) {
+  exists(BlockStmt b, int i | b.getStmt(i) = s |
+    result = b.getStmt(i + 1)
+    or
+    not exists(b.getStmt(i + 1)) and
+    exists(IfStmt ifs | ifs.getThen() = b or ifs.getElse() = b |
+      result = fallsThroughTo(outerIf(ifs)))
+  )
+  or
+  exists(CaseClause cc, int i | cc.getStmt(i) = s |
+    result = cc.getStmt(i + 1)
+    or
+    not exists(cc.getStmt(i + 1)) and
+    exists(SwitchStmt sw | cc = sw.getBody().getAStmt() | result = fallsThroughTo(sw))
+  )
+}
+
+from ExprStmt s, CallExpr c, string next
+where
+  c = s.getExpr() and isErrorCall(c) and
+  s.getFile().getRelativePath().matches("internal/%") and
+  (
+    exists(Stmt n | n = fallsThroughTo(s) |
+      not n instanceof ReturnStmt and not n instanceof BranchStmt and not isErrorCallStmt(n) and
+      next = n.toString() + " @" + n.getLocation().getStartLine())
+    or
+    not exists(fallsThroughTo(s)) and next = "<end of function or loop body>"
+  )
+select s.getFile().getRelativePath(), s.getLocation().getStartLine(), c.getTarget().getName(), next
+```
+
+Rows are candidates to read, not bugs.
+
+Variant, zero values returned right after the error (caller may take them as "not configured" and fail open):
+
+```ql
+from ExprStmt s, ReturnStmt r, BlockStmt b, int i
+where
+  isErrorCallStmt(s) and b.getStmt(i) = s and r = b.getStmt(i + 1) and r.getNumExpr() >= 2 and
+  forall(Expr e | e = r.getAnExpr() | e.(Ident).getName() = ["nil", "false"])
+select s, r.getEnclosingFunction().getName()
+```
+
+## Inventory: API fields never read (Go)
+
+User-facing fields with no read site (silently ignored settings):
+
+```ql
+import go
+
+predicate apiField(Field f, string pkg, string tname, string fname) {
+  f.hasQualifiedName(pkg, tname, fname) and
+  f.getPackage().getPath() = pkg and   // drop fields promoted from embedded ObjectMeta etc.
+  pkg.matches(["sigs.k8s.io/gateway-api/apis/v1%", "example.com/project/apis/%"]) and
+  not tname.matches(["%Status%", "%List"]) and
+  not fname = ["TypeMeta", "ObjectMeta", "ListMeta", "Status", "Conditions"]
+}
+
+predicate readSite(Ident id) {
+  exists(string p | p = id.getFile().getRelativePath() |
+    p.regexpMatch("(internal|cmd|pkg)/.*") and
+    not p.matches(["%zz_generated%", "%_test.go"])
+  ) and
+  not exists(KeyValueExpr kv | kv.getKey() = id)   // composite literal keys write, not read
+}
+
+from Field f, string pkg, string tname, string fname
+where apiField(f, pkg, tname, fname) and not exists(Ident id | id.refersTo(f) and readSite(id))
+select pkg.regexpReplaceAll("^.*/apis/", ""), tname, fname
+```
+
+Still listed: fields read only via reflection or whole-struct copy, fields of unsupported API versions.
 
 ## Inventory: REST endpoints and their permission checks (JAX-RS, Keycloak extensions)
 
-An inventory query extracts facts as a table. This one lists JAX-RS endpoints with their HTTP method, full path and the permission checks the handler calls, directly or through helpers in the source. The JAX-RS part works for any JAX-RS application. The mount point is Keycloak specific: a realm admin REST extension (`AdminRealmResourceProviderFactory`) is served under `/admin/realms/{realm}/<factory getId()>`; replace `mount` (or drop it) for other frameworks.
+Endpoints with HTTP method, full path and permission checks called (directly or via helpers). `mount` is Keycloak specific (`AdminRealmResourceProviderFactory` → `/admin/realms/{realm}/<getId()>`); drop it for other frameworks.
 
 ```ql
 import java
@@ -355,11 +458,11 @@ select verb, path, m.getDeclaringType().getName() + "." + m.getName(),
   concat(string c | c = check(m) | c, ", "), m.getFile().getRelativePath() + ":" + m.getLocation().getStartLine()
 ```
 
-An endpoint with an empty check column calls nothing that matches the name pattern; read its code before reporting it as unprotected (it may check in a way the pattern does not cover, such as testing roles and throwing `ForbiddenException` itself). Sub-resource locators (`@Path` without an HTTP method) are not followed.
+Empty check column: read the code (may throw `ForbiddenException` itself). Sub-resource locators are not followed.
 
 ## Check that a query works
 
-Zero results on real code do not prove the absence of the problem. Plant a known-bad case in a copy of the code (never in the user's tree), create a database from the copy and run the query. In a multi-module build, copy only the modules involved and remove the others from the root build file, so the database is created faster:
+Known bugs of the class are must-find cases. Plant a bad case in a copy (multi-module: copy only the modules involved):
 
 ```python
 import shutil

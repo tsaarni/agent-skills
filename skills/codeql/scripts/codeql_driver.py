@@ -202,7 +202,7 @@ class CodeQL:
     ) -> None:
         """Open or create the database of `src` for `language` (java, go, python, ...).
 
-        db: database dir (default /tmp/codeql-driver/db/<name>-<language>-<hash>).
+        db: database dir (default <tempdir>/codeql-driver/db/<name>-<language>-<hash>).
         create: None = create if missing, True = always recreate, False = must exist.
         build_mode: "none" (default for java, python), "autobuild" (go); command: traced build.
         options: extractor options, e.g. {"extract_tests": "true"} for Go test files.
