@@ -106,46 +106,51 @@ kind load docker-image <image>:<tag> --name mycluster
 
 ## macOS (colima)
 
-Docker runs inside the colima VM, so published ports land in the VM. macOS has only `127.0.0.1` on `lo0` (more needs root), so loopback addresses like `127.0.0.101` are unreachable from the Mac.
+Use `192.168.64.X` instead of `127.0.0.X` everywhere, also in hostnames (`*.192-168-64-101.nip.io`). X = 2-254.
 
-Instead, the VM gets an address on a `vzNAT` network that the Mac reaches directly (no root, needs `vmType: vz`), and claims all of `192.168.64.0/24` as local except the Mac's `192.168.64.1`. Any of these can be a cluster's `listenAddress` and is reachable at the same address from the Mac, on any port and for any protocol.
-
-**On macOS, replace `127.0.0.X` with `192.168.64.X`** wherever instructions use it (also in hostnames): `127.0.0.101` becomes `192.168.64.101`, `*.127-0-0-101.nip.io` becomes `*.192-168-64-101.nip.io`. X can be 2 to 254.
-
-Check the setup:
+Check:
 
 ```bash
 colima ssh -- ip route show table local | grep -q '^local 192.168.64.0/24 ' && echo OK
 ```
 
-If not OK, set up once and restart colima (restarts all Kind clusters):
+If not OK on an existing VM: write `override.yaml` as below, then `colima stop && colima start` (restarts Kind clusters).
 
-1. `~/.colima/_lima/_config/override.yaml` (lima override, merged into colima's VM config):
-   ```yaml
-   networks:
-   - vzNAT: true
-   ```
-2. `provision` in `~/.colima/default/colima.yaml`, runs at every VM start before Docker:
-   ```yaml
-   provision:
-     - mode: after-boot
-       script: |
-         sudo ip route replace local 192.168.64.0/24 dev lo
-         sudo ip route replace 192.168.64.1 dev lima1 table local
-   ```
-3. `colima stop && colima start`
-
-The vzNAT subnet is chosen by macOS and is normally `192.168.64.0/24`. Check with `colima ssh -- ip -4 -br addr show lima1`; if it differs, use that subnet instead. Other VMs on vzNAT would conflict with the claimed subnet.
-
-On macOS Sequoia (15+) and newer, [Local Network Privacy (TN3179)](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) blocks unbundled command-line tools (e.g. Python, Go) from accessing local network subnets (`[Errno 65] No route to host`). Exempt the vzNAT Ethernet bridge subnet system-wide:
+Setup from scratch:
 
 ```bash
-sudo defaults write /Library/Preferences/com.apple.network.local-network AllowedEthernetLocalNetworkAddresses -array "192.168.64.0/24"
+brew install colima docker kind kubectl
+mkdir -p ~/.colima/_lima/_config && cat > ~/.colima/_lima/_config/override.yaml <<'EOF'
+networks:
+- vzNAT: true
+provision:
+- mode: system
+  script: |
+    #!/bin/sh
+    ip route replace local 192.168.64.0/24 dev lo
+    ip route replace 192.168.64.1 dev lima1 table local
+EOF
+colima start --vm-type vz --mount-type virtiofs --cpu 2 --memory 2
+colima ssh -- ip -4 -br addr show lima1   # expect 192.168.64.2/24, else use that subnet
 ```
 
-Then reboot (required for macOS networking daemons to apply the exemption).
+Test from Mac:
 
-Differences from the sections above:
+```bash
+docker run -d --rm --name nettest -p 192.168.64.101:8099:8080 busybox sh -c 'echo ok > /i; httpd -f -p 8080 -h /'
+curl -s -m 5 http://192.168.64.101:8099/i; docker rm -f nettest
+```
 
-- The host as seen from pods is `192.168.5.2`, not the `kind` network gateway shown in "Reach Host Processes from Pods".
-- `extraMounts` `hostPath` must be under `$HOME`. colima shares only `$HOME` with the VM where the nodes run, so paths like `/tmp` mount an empty directory.
+Apply routes to running VM without restart:
+
+```bash
+colima ssh -- sh -c 'sudo ip route replace local 192.168.64.0/24 dev lo; sudo ip route replace 192.168.64.1 dev lima1 table local'
+```
+
+Rules:
+
+- Routes go in `override.yaml`, never in colima's `provision: after-boot` (first boot hangs ~4 min).
+- One Kind cluster at a time; VM is 2 CPU / 2 GiB. Ask before deleting another cluster.
+- Host from pods: `192.168.5.2`.
+- `extraMounts` `hostPath` must be under `$HOME`.
+- `colima delete` removes VM and `~/.colima/default/colima.yaml`, keeps `override.yaml` and Docker data (`--data` removes it).

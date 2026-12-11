@@ -53,7 +53,7 @@ git show main:versions.yaml | yq '.versions[] | select(.supported == "true") | .
 
 ```bash
 # list unpublished advisories
-gh api --paginate "repos/projectcontour/contour/security-advisories?per_page=100" --jq '.[] | select(.state!="published") | "\(.ghsa_id) \(.state) \(.severity) \(.summary)"'
+gh api --paginate "repos/projectcontour/contour/security-advisories?per_page=100" --jq '.[] | select(.state!="published") | "\(.ghsa_id) \(.state) \(.severity) \(.author.login) \(.summary)"'
 # report text
 gh api repos/projectcontour/contour/security-advisories/<GHSA> --jq .description
 # discussion comments
