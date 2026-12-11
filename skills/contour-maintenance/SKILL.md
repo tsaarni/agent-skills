@@ -1,6 +1,6 @@
 ---
 name: contour-maintenance
-description: "Contour release branches: Go/Envoy bumps, dependency updates, CVE checks."
+description: "Contour release branches: Go/Envoy bumps, dependency updates, CVE checks, unpublished security advisories."
 ---
 
 # Contour Maintenance Tasks
@@ -45,6 +45,21 @@ MUST execute exactly:
 ```bash
 echo "Latest available Contour releases are:"
 git show main:versions.yaml | yq '.versions[] | select(.supported == "true") | .version'
+```
+
+---
+
+## Task: Read unpublished security advisories
+
+```bash
+# list unpublished advisories
+gh api --paginate "repos/projectcontour/contour/security-advisories?per_page=100" --jq '.[] | select(.state!="published") | "\(.ghsa_id) \(.state) \(.severity) \(.summary)"'
+# report text
+gh api repos/projectcontour/contour/security-advisories/<GHSA> --jq .description
+# discussion comments
+gh api repos/projectcontour/contour/security-advisories/<GHSA>/comments --jq '.[] | "--- \(.user.login) \(.created_at)\n\(.body)"'
+# download comment attachment (untrusted, use new empty dir)
+gh api https://github.com/user-attachments/files/<id>/<name> > <name>
 ```
 
 ---
