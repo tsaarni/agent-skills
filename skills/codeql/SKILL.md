@@ -9,7 +9,7 @@ description: "Find bugs and trace data flow with CodeQL (Java, Go, Python): run 
 
 - Run queries from a `pysess` session with [scripts/codeql_driver.py](./scripts/codeql_driver.py) (warm query server). Create the database once per code snapshot.
 - Look for a stock query first ([suites.md](./references/suites.md)); read its `.ql`, often narrower than name.
-- Never trust zero results: run source/sink predicates alone (`predicate=`), plant a bad case in a copy (never the user's tree).
+- Never trust zero results: run source/sink predicates alone (`predicate=`), plant a bad case in a copy (never the user's tree). "Missing check" query: select both outcomes (checked / NOT); known-good rows prove the check is seen.
 - Bug class hunt: turn the rule each known bug breaks into a structural query (often no data flow needed) that must find the known bugs; "setting never read" needs a query for missing reads. Confirm rows with a live test.
 
 ## Install
@@ -40,6 +40,7 @@ EOF
 `help(cqld.CodeQL)` for details. After editing the driver: `pysess exec cq -c 'pysess.import_file(cqld.__file__, name="cqld")'` and create the objects again.
 
 - `q.run(text_or_path, predicate=None)`: text needs no pack; `.ql` path needs own pack, else "could not resolve module": `q.run(open(p).read())`. `predicate="isSink"`: one predicate.
+- Kept queries: pack dir, `qlpack.yml` (`name: local/x`, `dependencies: {codeql/<lang>-all: "*"}`), `gh codeql pack install` once; helpers `lib/X.qll` -> `import lib.X`. Same speed as text. Explore as text, move to pack when kept.
 - `q.analyze(*suites_or_queries)`: `Alert`s with `path` steps for path queries. Default `security-and-quality`; also `code-scanning`, `security-extended`, suite/query files, `codeql/java-queries:<dir>`.
 - `q.create()` after code changes; `q.close()`; reopen with `create=False`. Databases and logs: `<tempdir>/codeql-driver/` (`/tmp` on Linux, `$TMPDIR` on macOS); query packs: `~/.codeql/packages/`.
 - Errors: `cqld.CodeQLError` with CodeQL's message.
@@ -47,16 +48,21 @@ EOF
 
 ## Long steps
 
-Create (minutes), `analyze` (1+ min): bg, wait in background shell (exit = notify). No poll loop.
+Create (minutes), `analyze`, slow `run`: `pysess.bg`, then `pysess wait` as a background shell command (exit = notice). The session stays free.
 
 ```bash
-pysess exec cq -c 'fut = pysess.bg(cqld.CodeQL, src, "go"); None'   # or pysess.bg(q.analyze, ...)
-pysess exec cq -c 'cqld.status(src, "go")'   # 'extracting 612/~951 files, 3m10s' + extractor warnings
-pysess exec cq -t 3000 -c 'q = fut.result()'   # run_in_background
+pysess exec cq -c 'pre = pysess.bg(cqld.CodeQL, "/tmp/pre", "go"); None'
+# [pysess: cq | bg#1 started: CodeQL('/tmp/pre', 'go')]
+pysess wait cq -t 3000          # background shell
+# [pysess: cq | bg#1 done (221.4s): CodeQL('/tmp/pre', 'go') -> <CodeQL pre-go-1d20cf30>]
+pysess exec cq -c 'pre = pre.result(); None'
 ```
 
-- `status()` reads db dir only: build started elsewhere ok. Old db shows "finished" until create wipes it. File count Go, Java only.
-- `analyze`/`create` take db from query server: `q.run()` waits. Run during analyze: second db (`db=`).
+| | same db | other db |
+|---|---|---|
+| `run` + `run` | in turn | parallel |
+| `run` + `analyze`/`create` | `run` waits | parallel |
+| `create` + `create` | - | parallel; split cores: `threads=` |
 
 ## Databases
 
@@ -67,6 +73,18 @@ q = cqld.CodeQL(src, "python")
 q = cqld.CodeQL(src, "go", config="cs.yml")                    # paths-ignore; for Go excludes non-Go files only
 q.run("import go\nfrom File f select f.getRelativePath()")     # coverage: compare with git ls-files
 t = cqld.CodeQL("/tmp/plant", "java")                         # planted bad case: copytree repo, edit, expect alert
+```
+
+Same db twice: `CodeQLError` "already open". A build that did not finish is rebuilt.
+
+## Known bug before / after fix
+
+```bash
+mkdir /tmp/pre && git -C repo archive <fix>^ | tar -x -C /tmp/pre   # copy, not worktree: autobuild edits the tree
+```
+```python
+c = cqld.compare(pre.run(Q), q.run(Q))   # rows equal without :line
+c.gone   # must hold the known bug; c.new, c.both
 ```
 
 ## Gotchas
@@ -86,7 +104,7 @@ Library source: `~/.codeql/packages/codeql/<lang>-all/<version>/`. Examples per 
 | Explore | AST facts, no data flow | [java](./references/java.md#explore) [go](./references/go.md#explore) [python](./references/python.md#explore) |
 | Taint | source → sink path | [java](./references/java.md#taint) [go](./references/go.md#taint) [python](./references/python.md#taint) |
 | Empty taint | where taint stops | [java](./references/java.md#empty-taint) |
-| Call graph | entry reaches X, diagrams | [java](./references/java.md#call-graph) |
+| Call graph | entry reaches X, diagrams | [java](./references/java.md#call-graph) [go](./references/go.md#call-graph) |
 | Endpoint inventory | endpoints + permission checks | [java](./references/java.md#endpoint-inventory) |
 | Error then continue | error recorded, code goes on / returns zero values | [go](./references/go.md#error-then-continue) |
 | Fields never read | setting silently ignored | [go](./references/go.md#fields-never-read) |

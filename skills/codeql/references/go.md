@@ -1,6 +1,6 @@
 # Go
 
-Notes: `ReturnStmt.getNumExpr()`/`getAnExpr()` (there is no `getAResult()`); field reads: `Ident.refersTo(Field f)`; `getEnclosingFunction()` is a `FuncDef`, `CallExpr.getTarget()` a `Function` (`.getFuncDecl()` for the `FuncDef`); `DefinedType`, not deprecated `NamedType`; `Expr.getStringValue()` resolves constants.
+Notes: `ReturnStmt.getNumExpr()`/`getAnExpr()` (there is no `getAResult()`); field reads: `Ident.refersTo(Field f)`; `getEnclosingFunction()` is a `FuncDef`, `CallExpr.getTarget()` a `Function` (`.getFuncDecl()` for the `FuncDef`); `DefinedType`, not deprecated `NamedType`; `Expr.getStringValue()` resolves constants. Error-typed: `e.getType().implements(Builtin::error().getType().getUnderlyingType())`; nil: `Builtin::nil().getAReference()`. Coverage gaps vs git: usually `//go:build` tags (windows etc.), ignore.
 
 ## Explore
 
@@ -40,6 +40,30 @@ module Flow = TaintTracking::Global<Config>;
 from Flow::PathNode src, Flow::PathNode sink
 where Flow::flowPath(src, sink)
 select sink.getNode(), src, sink, "Value from $@ is logged.", src.getNode(), "environment"
+```
+
+## Call graph
+
+Calls in closure (`return http.HandlerFunc(func(...){...})`) have the `FuncLit` as enclosing function: recurse to outer. Static only: interface calls, func values (factories, callbacks) missing -> "not reached" may be gap.
+
+```ql
+import go
+
+predicate nestedIn(FuncDef f, FuncDef root) {
+  f = root or nestedIn(f.(FuncLit).getEnclosingFunction(), root)
+}
+
+predicate step(FuncDef a, FuncDef b) {
+  exists(CallExpr c | nestedIn(c.getEnclosingFunction(), a) |
+    b = c.getTarget().getFuncDecl() and b.getFile().getRelativePath().matches("internal/%"))
+}
+
+from FuncDef entry, string checked
+where
+  entry.getName().matches("handle%") and
+  if exists(FuncDef s | step*(entry, s) and s.getName() = "CheckToken")
+  then checked = "checked" else checked = "NOT"
+select entry, checked
 ```
 
 ## Error then continue
