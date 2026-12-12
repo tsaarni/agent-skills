@@ -8,7 +8,7 @@ description: "Find bugs and trace data flow with CodeQL (Java, Go, Python): run 
 ## Rules
 
 - Run queries from a `pysess` session with [scripts/codeql_driver.py](./scripts/codeql_driver.py) (warm query server). Create the database once per code snapshot.
-- Look for a stock query first ([references/queries.md](./references/queries.md)) and read its `.ql`: often narrower than its name.
+- Look for a stock query first ([suites.md](./references/suites.md)); read its `.ql`, often narrower than name.
 - Never trust zero results: run source/sink predicates alone (`predicate=`), plant a bad case in a copy (never the user's tree).
 - Bug class hunt: turn the rule each known bug breaks into a structural query (often no data flow needed) that must find the known bugs; "setting never read" needs a query for missing reads. Confirm rows with a live test.
 
@@ -39,7 +39,7 @@ EOF
 
 `help(cqld.CodeQL)` for details. After editing the driver: `pysess exec cq -c 'pysess.import_file(cqld.__file__, name="cqld")'` and create the objects again.
 
-- `q.run(text_or_path, predicate=None)`: QL text needs no `qlpack.yml`; a `.ql` path uses its own pack (`gh codeql pack install` once). `predicate="isSink"`: quick evaluation of one predicate.
+- `q.run(text_or_path, predicate=None)`: text needs no pack; `.ql` path needs own pack, else "could not resolve module": `q.run(open(p).read())`. `predicate="isSink"`: one predicate.
 - `q.analyze(*suites_or_queries)`: `Alert`s with `path` steps for path queries. Default `security-and-quality`; also `code-scanning`, `security-extended`, suite/query files, `codeql/java-queries:<dir>`.
 - `q.create()` after code changes; `q.close()`; reopen with `create=False`. Databases and logs: `<tempdir>/codeql-driver/` (`/tmp` on Linux, `$TMPDIR` on macOS); query packs: `~/.codeql/packages/`.
 - Errors: `cqld.CodeQLError` with CodeQL's message.
@@ -53,6 +53,7 @@ q = cqld.CodeQL(src, "go", options={"extract_tests": "true"})  # tests skipped w
 q = cqld.CodeQL(src, "python")
 q = cqld.CodeQL(src, "go", config="cs.yml")                    # paths-ignore; for Go excludes non-Go files only
 q.run("import go\nfrom File f select f.getRelativePath()")     # coverage: compare with git ls-files
+t = cqld.CodeQL("/tmp/plant", "java")                         # planted bad case: copytree repo, edit, expect alert
 ```
 
 ## Gotchas
@@ -62,6 +63,20 @@ q.run("import go\nfrom File f select f.getRelativePath()")     # coverage: compa
 - Stock queries skip test code.
 - `q.run()` on a path query gives end points only; `q.analyze("<file>.ql")` for steps. Rows are unordered with repeats: `sorted(set(rows))`.
 
-## References
+## Patterns
 
-- [references/queries.md](./references/queries.md): stock query lookup, custom suites, exploration, problem and taint templates (Java, Go, Python), empty taint results, call graphs, error-without-return and never-read-field invariants (Go), REST endpoint permission inventory (JAX-RS, Keycloak), planting a test case.
+Library source: `~/.codeql/packages/codeql/<lang>-all/<version>/`. Examples per language, same headings:
+
+| Pattern | Finds | |
+|---|---|---|
+| Explore | AST facts, no data flow | [java](./references/java.md#explore) [go](./references/go.md#explore) [python](./references/python.md#explore) |
+| Taint | source → sink path | [java](./references/java.md#taint) [go](./references/go.md#taint) [python](./references/python.md#taint) |
+| Empty taint | where taint stops | [java](./references/java.md#empty-taint) |
+| Call graph | entry reaches X, diagrams | [java](./references/java.md#call-graph) |
+| Endpoint inventory | endpoints + permission checks | [java](./references/java.md#endpoint-inventory) |
+| Error then continue | error recorded, code goes on / returns zero values | [go](./references/go.md#error-then-continue) |
+| Fields never read | setting silently ignored | [go](./references/go.md#fields-never-read) |
+| Construction sites | field set on one path, missing on sibling | [go](./references/go.md#construction-sites) |
+| Dedup key | builder uses field, merge key ignores it | [go](./references/go.md#dedup-key) |
+
+Suites, low precision queries, sweep, problem metadata: [suites.md](./references/suites.md).
