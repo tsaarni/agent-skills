@@ -45,6 +45,19 @@ EOF
 - Errors: `cqld.CodeQLError` with CodeQL's message.
 - An edited query recompiles in 6-25 s, an unchanged one runs in <1 s: batch questions into one query.
 
+## Long steps
+
+Create (minutes), `analyze` (1+ min): bg, wait in background shell (exit = notify). No poll loop.
+
+```bash
+pysess exec cq -c 'fut = pysess.bg(cqld.CodeQL, src, "go"); None'   # or pysess.bg(q.analyze, ...)
+pysess exec cq -c 'cqld.status(src, "go")'   # 'extracting 612/~951 files, 3m10s' + extractor warnings
+pysess exec cq -t 3000 -c 'q = fut.result()'   # run_in_background
+```
+
+- `status()` reads db dir only: build started elsewhere ok. Old db shows "finished" until create wipes it. File count Go, Java only.
+- `analyze`/`create` take db from query server: `q.run()` waits. Run during analyze: second db (`db=`).
+
 ## Databases
 
 ```python
@@ -59,6 +72,7 @@ t = cqld.CodeQL("/tmp/plant", "java")                         # planted bad case
 ## Gotchas
 
 - The query server locks the database: no other CodeQL CLI on it while the session is open.
+- Go autobuild changes the source tree: `go mod tidy -e` in every module (go.mod/go.sum), and `make` if there is a Makefile. Build a copy when that matters.
 - Killing the `codeql` launcher leaves the JVM; after a crash: `ps -eo pid,args | grep '[c]odeql.jar'`.
 - Stock queries skip test code.
 - `q.run()` on a path query gives end points only; `q.analyze("<file>.ql")` for steps. Rows are unordered with repeats: `sorted(set(rows))`.

@@ -30,7 +30,7 @@ import time as _time
 from typing import Any, NamedTuple
 from typing import cast as _cast
 
-__all__ = ["Alert", "Cli", "CodeQL", "CodeQLError", "Rows", "find_codeql"]
+__all__ = ["Alert", "Cli", "CodeQL", "CodeQLError", "Rows", "db_path", "find_codeql", "status"]
 
 _WORK = _os.path.join(_tempfile.gettempdir(), "codeql-driver")
 _RESULT_TYPES = {
@@ -178,6 +178,96 @@ def _entity(v: Any, src: str) -> Any:
     return label
 
 
+def db_path(src: str, language: str) -> str:
+    """Default database dir of `src`: <tempdir>/codeql-driver/db/<name>-<language>-<hash>."""
+    src = _os.path.abspath(src)
+    name = _os.path.basename(src.rstrip("/"))
+    digest = _hashlib.sha1(src.encode()).hexdigest()[:8]
+    return _os.path.join(_WORK, "db", f"{name}-{language}-{digest}")
+
+
+# Extracted source files: Go and Java write one trap/<lang>/<realpath of file>.trap.gz per file
+# (Python: flat hashed names mixed with stdlib, not countable).
+_SOURCE_EXT = {"go": ".go", "java": ".java"}
+_source_counts: dict[str, int] = {}
+
+
+def _count_sources(src: str, ext: str) -> int:
+    """Source files the extractor sees, counted once per tree (skips tests and hidden/vendored)."""
+    key = f"{src}|{ext}"
+    if key not in _source_counts:
+        n = 0
+        for _root, dirs, files in _os.walk(src):
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith((".", "_")) and d not in ("testdata", "node_modules", "vendor")
+            ]
+            n += sum(1 for f in files if f.endswith(ext) and not f.endswith("_test" + ext))
+        _source_counts[key] = n
+    return _source_counts[key]
+
+
+def _minutes(seconds: float) -> str:
+    return f"{int(seconds) // 60}m{int(seconds) % 60:02d}s"
+
+
+def status(src: str, language: str, db: str | None = None) -> str:
+    """One line on a database build, read from its directory; for a build running elsewhere.
+
+    fut = pysess.bg(cqld.CodeQL, src, "go"); cqld.status(src, "go") -> 'extracting 612/~951
+    files, 3m10s'. Phases: preparing (autobuild), extracting, importing, finished. Success or
+    failure: the Future. Best effort: parts the directory does not show are left out.
+    """
+    db = db or db_path(src, language)
+    if not _os.path.isdir(db):
+        return "no database"
+    try:
+        start = _os.path.getmtime(_os.path.join(db, "baseline-info.json"))
+    except OSError:
+        start = _os.path.getmtime(db)
+    trap = _os.path.join(db, "trap")
+    zipped = _os.path.join(db, "src.zip")
+    if _os.path.exists(zipped) and not _os.path.exists(trap):
+        line = f"finished in {_minutes(_os.path.getmtime(zipped) - start)}"
+    else:
+        if _os.path.isdir(_os.path.join(db, f"db-{language}")):
+            phase = "importing"
+        elif _os.path.isdir(trap):
+            phase = "extracting"
+            ext = _SOURCE_EXT.get(language)
+            root = _os.path.realpath(src)
+            done = 0
+            for dirpath, _dirs, files in _os.walk(trap):
+                if ext and (dirpath + _os.sep).find(root + _os.sep) >= 0:
+                    done += sum(1 for f in files if f.endswith(ext + ".trap.gz"))
+            if ext:
+                phase += f" {done}/~{_count_sources(root, ext)} files"
+        else:
+            phase = "preparing"
+        line = f"{phase}, {_minutes(_time.time() - start)}"
+    problems = _diagnostics(db)
+    if problems:
+        line += f", {len(problems)} warning(s)/error(s), first: {problems[0]}"
+    return line
+
+
+def _diagnostics(db: str) -> list[str]:
+    """Warnings and errors from <db>/diagnostic/**/*.json (JSON lines), written during the build."""
+    found = []
+    for path in sorted(_glob.glob(_os.path.join(db, "diagnostic", "**", "*.json"), recursive=True)):
+        try:
+            with open(path) as f:
+                entries = [_json.loads(t) for t in f if t.strip()]
+        except (OSError, ValueError):
+            continue
+        for d in entries:
+            if d.get("severity") in ("warning", "error"):
+                msg = (d.get("plaintextMessage") or d.get("markdownMessage") or "").strip()
+                found.append(f"{d['severity']} {msg.splitlines()[0][:120] if msg else ''}".strip())
+    return found
+
+
 class CodeQL:
     """One CodeQL database and a warm query server (`codeql execute query-server2`).
 
@@ -210,11 +300,12 @@ class CodeQL:
         """
         self.src = _os.path.abspath(src)
         self.language = language
-        name = _os.path.basename(self.src.rstrip("/"))
-        digest = _hashlib.sha1(self.src.encode()).hexdigest()[:8]
-        self.db = db or _os.path.join(_WORK, "db", f"{name}-{language}-{digest}")
+        self.db = db or db_path(self.src, language)
         self.threads = threads
         self.coverage: list[str] = []
+        # Held while the database is in use: run() waits for analyze()/create(), which
+        # deregister the database from the query server, instead of failing.
+        self._db_lock = _threading.RLock()
         self.cli = Cli()
         self._packs = _os.path.join(_WORK, "packs", language)
         exists = _os.path.exists(_os.path.join(self.db, "codeql-database.yml"))
@@ -253,21 +344,29 @@ class CodeQL:
         for k, v in (options or {}).items():
             args.append(f"-O{k}={v}")
         t = _time.time()
-        server = getattr(self, "_qs", None)
-        if server is not None:
-            self._rpc("evaluation/deregisterDatabases", {"databases": [self.db]})
-        # database create runs extractors as subprocesses; use a plain process for real exit codes.
-        _os.makedirs(_os.path.dirname(self.db) or ".", exist_ok=True)
-        p = _subprocess.run(
-            [self.cli.codeql, *args], cwd=self.src, capture_output=True, text=True, check=False
-        )
-        _os.makedirs(_WORK, exist_ok=True)
-        with open(_os.path.join(_WORK, "create.log"), "w") as f:
-            f.write(p.stdout + p.stderr)
-        if p.returncode != 0 or "could not process any of it" in p.stdout + p.stderr:
-            raise CodeQLError((p.stdout + p.stderr).strip()[-3000:])
-        if server is not None:
-            self._rpc("evaluation/registerDatabases", {"databases": [self.db]})
+        with self._db_lock:
+            server = getattr(self, "_qs", None)
+            if server is not None:
+                self._rpc("evaluation/deregisterDatabases", {"databases": [self.db]})
+            try:
+                # database create runs extractors as subprocesses; plain process for exit codes.
+                _os.makedirs(_os.path.dirname(self.db) or ".", exist_ok=True)
+                p = _subprocess.run(
+                    [self.cli.codeql, *args],
+                    cwd=self.src,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                _os.makedirs(_WORK, exist_ok=True)
+                log = _os.path.join(_WORK, f"create-{_os.path.basename(self.db)}.log")
+                with open(log, "w") as f:
+                    f.write(p.stdout + p.stderr)
+                if p.returncode != 0 or "could not process any of it" in p.stdout + p.stderr:
+                    raise CodeQLError((p.stdout + p.stderr).strip()[-3000:])
+            finally:
+                if server is not None:
+                    self._rpc("evaluation/registerDatabases", {"databases": [self.db]})
         return round(_time.time() - t, 1)
 
     # ---- query server ----
@@ -373,28 +472,34 @@ class CodeQL:
         target: dict[str, Any] = {"query": {}}
         if predicate:
             target = {"quickEval": {"quickEvalPos": self._position(path, predicate)}}
-        out = _os.path.join(_WORK, "results.bqrs")
-        if _os.path.exists(out):
-            _os.remove(out)
-        t = _time.time()
-        r = self._rpc(
-            "evaluation/runQuery",
-            {
-                "db": self.db,
-                "queryPath": path,
-                "outputPath": out,
-                "additionalPacks": [],
-                "externalInputs": {},
-                "singletonExternalInputs": {},
-                "target": target,
-            },
-            timeout,
-        )
-        seconds = round(_time.time() - t, 1)
-        if r.get("resultType", 0) != 0:
-            kind = _RESULT_TYPES.get(r.get("resultType"), str(r.get("resultType")))
-            raise CodeQLError(f"{kind}: {r.get('message', '').strip()}")
-        return self._decode(out, seconds)
+        # own result file per call: concurrent run() calls (pysess.bg, other databases)
+        fd, out = _tempfile.mkstemp(suffix=".bqrs", dir=_WORK)
+        _os.close(fd)
+        _os.remove(out)
+        try:
+            with self._db_lock:
+                t = _time.time()
+                r = self._rpc(
+                    "evaluation/runQuery",
+                    {
+                        "db": self.db,
+                        "queryPath": path,
+                        "outputPath": out,
+                        "additionalPacks": [],
+                        "externalInputs": {},
+                        "singletonExternalInputs": {},
+                        "target": target,
+                    },
+                    timeout,
+                )
+                seconds = round(_time.time() - t, 1)
+            if r.get("resultType", 0) != 0:
+                kind = _RESULT_TYPES.get(r.get("resultType"), str(r.get("resultType")))
+                raise CodeQLError(f"{kind}: {r.get('message', '').strip()}")
+            return self._decode(out, seconds)
+        finally:
+            if _os.path.exists(out):
+                _os.remove(out)
 
     def _position(self, path: str, name: str) -> dict:
         with open(path) as f:
@@ -459,26 +564,28 @@ class CodeQL:
                 lang = self.language
                 qref = f"codeql/{lang}-queries:codeql-suites/{lang}-{qref}.qls"
             refs.append(_os.path.abspath(qref) if _os.path.exists(qref) else qref)
-        sarif = output or _os.path.join(_WORK, "results.sarif")
+        sarif = output or _os.path.join(_WORK, f"results-{_os.path.basename(self.db)}.sarif")
         # analyze reuses the stored results of a query it ran before, even if the file was edited.
         rerun = ["--rerun"] if any(_os.path.exists(r) for r in refs) else []
         # The query server holds the database's disk cache lock; release it while the CLI runs.
-        self._rpc("evaluation/deregisterDatabases", {"databases": [self.db]})
-        try:
-            stdout = self.cli(
-                "database",
-                "analyze",
-                self.db,
-                *refs,
-                "--download",
-                "--format=sarif-latest",
-                f"--output={sarif}",
-                f"--threads={self.threads}",
-                *rerun,
-                *(extra or []),
-            )
-        finally:
-            self._rpc("evaluation/registerDatabases", {"databases": [self.db]})
+        # _db_lock: run() calls from other threads wait instead of hitting an unregistered db.
+        with self._db_lock:
+            self._rpc("evaluation/deregisterDatabases", {"databases": [self.db]})
+            try:
+                stdout = self.cli(
+                    "database",
+                    "analyze",
+                    self.db,
+                    *refs,
+                    "--download",
+                    "--format=sarif-latest",
+                    f"--output={sarif}",
+                    f"--threads={self.threads}",
+                    *rerun,
+                    *(extra or []),
+                )
+            finally:
+                self._rpc("evaluation/registerDatabases", {"databases": [self.db]})
         self.coverage = [line for line in stdout.splitlines() if line.startswith("CodeQL scanned")]
         with open(sarif) as f:
             doc = _json.load(f)
