@@ -1,0 +1,24 @@
+rules:
+# region: insert branch that ends the iteration; code after it = merge path
+- id: insert-branch
+  languages: [go]
+  severity: INFO
+  message: insert branch
+  pattern-either:
+    - pattern: |
+        if !$OK {
+          $...INS
+          continue
+        }
+    - pattern: |
+        if !$OK {
+          $...INS
+          return ...
+        }
+- id: field-set
+  languages: [go]
+  severity: INFO
+  message: field set
+  pattern-either:
+    - pattern: '$X.$F = $V'
+    - pattern: '$X.$F, $Y = $V'

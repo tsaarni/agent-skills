@@ -1,0 +1,16 @@
+rules:
+- id: request-to-path
+  languages: [go]
+  severity: WARNING
+  message: request value reaches file path
+  mode: taint
+  options:
+    interfile: true
+  pattern-sources:
+    - pattern: '($R : *http.Request).FormValue(...)'
+  pattern-sanitizers:
+    - pattern: 'safeName(...)'
+  pattern-sinks:
+    - patterns:
+      - pattern: 'os.ReadFile($P)'
+      - focus-metavariable: $P

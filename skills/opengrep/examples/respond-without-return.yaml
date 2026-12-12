@@ -1,0 +1,18 @@
+rules:
+- id: respond-without-return
+  languages: [go]
+  severity: WARNING
+  message: error response written, handler goes on
+  patterns:
+    - pattern: |
+        if $C {
+          ...
+          respondError($W, ...)
+        }
+    - pattern-not: |
+        if $C {
+          ...
+          respondError($W, ...)
+          ...
+          return ...
+        }

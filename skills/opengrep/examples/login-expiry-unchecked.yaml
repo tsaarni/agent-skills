@@ -1,0 +1,29 @@
+rules:
+# finding: entry with expiry loaded in login, expiry never read
+- id: login-expiry-unchecked
+  languages: [go]
+  severity: WARNING
+  message: login loads $E, never reads $E.ExpirationTime
+  patterns:
+    - pattern-inside: |
+        func ($B *$T) $F(...) (*$RESP, error) { ... }
+    - metavariable-regex: {metavariable: $F, regex: (?i).*login.*}
+    - pattern: $E, $ERR := $B.$GET(...)
+    - pattern-not-inside: |
+        $E, $ERR := $B.$GET(...)
+        ...
+        if <... $E.ExpirationTime ...> { ... }
+# control: same, check present -> proves the check is seen (0 findings otherwise means nothing)
+- id: login-expiry-checked
+  languages: [go]
+  severity: INFO
+  message: control - login reads $E.ExpirationTime
+  patterns:
+    - pattern-inside: |
+        func ($B *$T) $F(...) (*$RESP, error) { ... }
+    - metavariable-regex: {metavariable: $F, regex: (?i).*login.*}
+    - pattern: $E, $ERR := $B.$GET(...)
+    - pattern-inside: |
+        $E, $ERR := $B.$GET(...)
+        ...
+        if <... $E.ExpirationTime ...> { ... }

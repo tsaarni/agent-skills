@@ -92,6 +92,7 @@ c.gone   # must hold the known bug; c.new, c.both
 - The query server locks the database: no other CodeQL CLI on it while the session is open.
 - Go autobuild changes the source tree: `go mod tidy -e` in every module (go.mod/go.sum), and `make` if there is a Makefile. Build a copy when that matters.
 - Killing the `codeql` launcher leaves the JVM; after a crash: `ps -eo pid,args | grep '[c]odeql.jar'`.
+- A slow query keeps running in the server after `pysess cancel` or a `run()` timeout and can fill the disk with cache (tens of GB in the database dir). Stop it with `q.close()`, then `gh codeql database cleanup --cache-cleanup=brutal <db>`. Pass `timeout=` to exploratory runs, watch `du -sh <db>`.
 - Stock queries skip test code.
 - `q.run()` on a path query gives end points only; `q.analyze("<file>.ql")` for steps. Rows are unordered with repeats: `sorted(set(rows))`.
 

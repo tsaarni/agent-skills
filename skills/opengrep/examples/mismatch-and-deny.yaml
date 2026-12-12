@@ -1,0 +1,10 @@
+rules:
+- id: mismatch-and-deny
+  languages: [go]
+  severity: WARNING
+  message: deny needs all values to differ; use ||
+  pattern: |
+    if $A != $X && $B != $Y {
+      ...
+      return ..., $E
+    }

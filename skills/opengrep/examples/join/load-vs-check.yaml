@@ -1,0 +1,12 @@
+rules:
+# majority pair: functions that load a credential / functions that check its expiry
+- id: loads-credential
+  languages: [go]
+  severity: INFO
+  message: loads $E
+  pattern: $E, $ERR := $B.loadCredential(...)
+- id: checks-expiry
+  languages: [go]
+  severity: INFO
+  message: reads expiry
+  pattern: $E.ExpirationTime
