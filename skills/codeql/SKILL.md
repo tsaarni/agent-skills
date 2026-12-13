@@ -9,6 +9,7 @@ description: "Find bugs and trace data flow with CodeQL (Java, Go, Python): run 
 
 - Run queries from a `pysess` session with [scripts/codeql_driver.py](./scripts/codeql_driver.py) (warm query server). Create the database once per code snapshot.
 - Look for a stock query first ([suites.md](./references/suites.md)); read its `.ql`, often narrower than name.
+- Stock taint queries know only modelled sources (net/http etc.). Project with own request API (framework, RPC, plugin SDK): add a model pack first ([suites.md](./references/suites.md#model-packs)), else the suites are blind to most input.
 - Never trust zero results: run source/sink predicates alone (`predicate=`), plant a bad case in a copy (never the user's tree). "Missing check" query: select both outcomes (checked / NOT); known-good rows prove the check is seen.
 - Bug class hunt: turn the rule each known bug breaks into a structural query (often no data flow needed) that must find the known bugs; "setting never read" needs a query for missing reads. Confirm rows with a live test.
 
@@ -95,6 +96,8 @@ c.gone   # must hold the known bug; c.new, c.both
 - A slow query keeps running in the server after `pysess cancel` or a `run()` timeout and can fill the disk with cache (tens of GB in the database dir). Stop it with `q.close()`, then `gh codeql database cleanup --cache-cleanup=brutal <db>`. Pass `timeout=` to exploratory runs, watch `du -sh <db>`.
 - Stock queries skip test code.
 - `q.run()` on a path query gives end points only; `q.analyze("<file>.ql")` for steps. Rows are unordered with repeats: `sorted(set(rows))`.
+- `analyze` reuses stored results per query: after changing model packs or threat models pass `extra=["--rerun", ...]`, else identical alerts in seconds.
+- One alert per sink with 4 paths (`--max-paths`): a shared sink (helper called from many places) shows a few sources only. List callers of the helper with an own query or grep.
 
 ## Patterns
 

@@ -43,6 +43,24 @@ python3 scripts/ogjoin.py out.json groups|missing A B|diff A B '$M'|region R '$.
 
 ~400k LoC Go: 28 rules 8 s; one taint rule intra 5 s, inter 31 s.
 
+## Stock rule packs
+
+Baseline before own rules; hygiene + sink inventory, not logic bugs. Clone each into its own dir, `--config <pack>/go` (rule dir; fixture `.go` files ignored).
+
+| Pack | Go rules | Good for | License |
+|---|---|---|---|
+| `semgrep/semgrep-rules` `go/` | 78 | injection sinks, crypto, TLS, file perms, decompression | Semgrep Rules License (internal use, no redistribution) |
+| `trailofbits/semgrep-rules` `go/` | 18 | locks, goroutines, races, nil-after-use | AGPL-3.0 |
+| `dgryski/semgrep-go` | 43 | Go correctness idioms (err checks, odd compares) | MIT |
+
+`opengrep/opengrep-rules` is archived (2025-11); `p/...` registry configs need network.
+
+- Triage per rule, not per hit: `ogsum.py out.json` counts; read 3 hits of a rule, drop the rule if all noise.
+- Example, ~400k LoC Go: 287 / 17 / 120 hits in 13 / 5 / 4 s, 0 security findings. Noise: `use-filepath-join`, `use-of-unsafe-block`, `math-random-used`, `missing-ssl-minversion` (Go default is TLS 1.2), `err-nil-check`. Worth reading: ToB lock rules, `potential-dos-via-decompression-bomb`, `dangerous-exec-command`, `gosql-sqli`.
+- Syntactic rules have no project sources: hits = sink list. Feed the sink pattern into an own taint rule with the project's input API as `pattern-sources`.
+- Pack rules can fail on newer Go syntax or crash ("Internal matching error"): check `errors`, same as own rules.
+- gosec (types, Go-only checks) complements; binary must be built with the Go version of the target, else "package without types".
+
 ## Examples (all pass `opengrep test --enable-interfile examples/`)
 
 | File | Shows |
