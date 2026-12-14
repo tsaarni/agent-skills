@@ -35,6 +35,16 @@ CONTINUE to specific tasks only if all checks pass.
 - Create branches with format: `chore/release-<VERSION>/bump-<TYPE>-<NEW_VERSION>`
 - Use commands listed in task procedures exactly as written
 
+## Changelog Files
+
+- `release-X.Y`: no changelog; delete any template the bump tool creates.
+- `main`: replace (`git rm`) the previous unreleased entry of the same kind. Name the file `changelogs/unreleased/<PR>-<GH_USER>-small.md`; the PR needs label `release-note/small` (CI matches suffix to label).
+- `<PR>` = latest number + 1, plus 1 for each PR the user opens before this one (discussions share the counter but are not listed):
+  ```bash
+  gh api 'repos/projectcontour/contour/issues?state=all&sort=created&direction=desc&per_page=1' --jq '.[0].number'
+  ```
+- MUST tell the user the anticipated number, the label, and to rename the file if the PR gets another number.
+
 ---
 
 ## Task: Find out what the latest supported Contour releases are
@@ -133,6 +143,8 @@ git branch --show-current
 ```
 Expected: Branch name matches `chore/release-<CONTOUR_VERSION>/bump-go-<VERSION>`
 
+Handle the changelog file per [Changelog Files](#changelog-files) and stage it.
+
 THEN execute:
 ```bash
 git add -u
@@ -229,6 +241,8 @@ MUST verify:
 git branch --show-current
 ```
 Expected: Branch name matches `chore/release-<CONTOUR_VERSION>/bump-envoy-<VERSION>`
+
+Handle the changelog file per [Changelog Files](#changelog-files) and stage it.
 
 THEN execute:
 ```bash
@@ -655,7 +669,7 @@ GH_USER=$(gh api user --jq '.login')
 echo "GitHub user: $GH_USER"
 ```
 
-MUST create file: `changelogs/unreleased/RRRR-${GH_USER}-small.md`
+MUST create file: `changelogs/unreleased/RRRR-${GH_USER}-small.md`, where `RRRR` is the anticipated PR number per [Changelog Files](#changelog-files).
 
 MUST execute:
 ```bash
