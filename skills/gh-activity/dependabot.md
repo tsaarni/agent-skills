@@ -41,10 +41,11 @@ Private list, not in this repo: section A of `~/storage/memory/tasks/MaintainDep
    - `mergeable=UNKNOWN` → wait few s, recheck once. `BEHIND` (base moved, up-to-date required) → offer `@dependabot rebase`, don't merge.
    - Not ready → stop, report why (1 line), propose action.
 2. PR in ⚠️ group → confirm once ("#N is high risk: <reason>. Merge anyway?"), proceed only on yes.
-3. Approve: `gh pr review N -R R --approve` — always, skip only if `reviews: approved=[me]` already.
-4. Merge: `gh pr merge N -R R --<method>` — `squash` if in header `merge_methods=`, else first allowed.
-5. Verify: `gh pr view N -R R --json state,mergedAt --jq .state` = MERGED. Report `✔ N merged (<repo>#<num>)` + full list.
-6. Same repo has more dependabot PRs → re-check them (step 1) before next merge; report newly conflicting/BEHIND ones.
+3. Provenance: `G provenance <repo>#<N>`. `verdict=FAIL` → stop, show the FAIL line. `WARN` → show the lines, merge only on yes.
+4. Approve: `gh pr review N -R R --approve` — always, skip only if `reviews: approved=[me]` already.
+5. Merge: `gh pr merge N -R R --<method>` — `squash` if in header `merge_methods=`, else first allowed.
+6. Verify: `gh pr view N -R R --json state,mergedAt --jq .state` = MERGED. Report `✔ N merged (<repo>#<num>)` + full list.
+7. Same repo has more dependabot PRs → re-check them (step 1) before next merge; report newly conflicting/BEHIND ones.
 
 ## "merge N–M" / several
 - Run "merge N" for each, in list order; different repos independent; same repo strictly one at a time with re-check between.

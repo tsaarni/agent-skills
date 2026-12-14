@@ -6,6 +6,8 @@ gh-activity: GitHub activity for AI agents (compact text output). Requires authe
             --mine (waiting on me), --stats (repo-level counts)
   history   a user's contributions over a period (PRs + issues; author / reviewer / commented)
   inspect   rich details of specific PRs/issues (body, files, reviews, inline review comments, comments)
+  provenance  does a dependency PR's content come from where it claims (bot identity, commits, go.sum vs
+            sum.golang.org, action pins vs tags, new modules, release age)
 
 GraphQL search with light fields + batched node lookups only where needed (few API points).
 """
@@ -16,7 +18,10 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
 PAGE_SIZE = 25
@@ -24,7 +29,7 @@ SEARCH_CAP = 1000  # GitHub search returns at most 1000 results
 
 PR_FIELDS = """
       id url number title state createdAt updatedAt mergedAt closedAt isDraft
-      author { __typename login }
+      author { __typename login } authorAssociation
       baseRefName
       mergeable mergeStateStatus reviewDecision
       additions deletions changedFiles
@@ -80,6 +85,17 @@ query($q: String!, $after: String) {
     issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { url } } }
 }
 """
+# Workflows held for maintainer approval (first-time/outside contributors) create check suites with
+# conclusion ACTION_REQUIRED and no check runs, so they are invisible in statusCheckRollup. Unapproved runs
+# expire after 30 days and end as FAILURE, still with no check runs: CI never ran either way.
+APPROVAL_QUERY = """
+query($ids: [ID!]!) {
+  rateLimit { cost remaining }
+  nodes(ids: $ids) { ... on PullRequest { id commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes {
+    conclusion createdAt checkRuns(first: 0) { totalCount } workflowRun { workflow { name } } } } } } } } }
+}
+"""
+TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}  # their workflows never need approval
 MERGEABLE_QUERY = """
 query($ids: [ID!]!) {
   rateLimit { cost remaining }
@@ -182,7 +198,10 @@ class Api:
                         by_id[x["id"]].update(mergeable=x["mergeable"], mergeStateStatus=x["mergeStateStatus"])
         need_checks = [n["id"] for n in nodes if any(counts_of(n).get(st) for st in FAILED | PENDING)]
         need_threads = [n["id"] for n in nodes if n["reviewThreads"]["totalCount"]]
-        for query, ids, key in ((CHECKS_QUERY, need_checks, "checks"), (THREADS_QUERY, need_threads, "threads")):
+        need_approval = [n["id"] for n in nodes if n["state"] == "OPEN" and not is_bot(n["author"])
+                         and n.get("authorAssociation") not in TRUSTED_ASSOCIATIONS]
+        for query, ids, key in ((CHECKS_QUERY, need_checks, "checks"), (THREADS_QUERY, need_threads, "threads"),
+                                (APPROVAL_QUERY, need_approval, "approval")):
             for i in range(0, len(ids), DETAIL_BATCH):
                 d = gh_graphql(query, {"ids": ids[i:i + DETAIL_BATCH]})
                 self.cost += d["rateLimit"]["cost"]
@@ -193,6 +212,19 @@ class Api:
                     if key == "checks":
                         c = x["commits"]["nodes"][0]["commit"]["statusCheckRollup"] if x["commits"]["nodes"] else None
                         by_id[x["id"]]["_check_nodes"] = ((c or {}).get("contexts") or {}).get("nodes", [])
+                    elif key == "approval":
+                        suites = x["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"] if x["commits"]["nodes"] else []
+                        latest = {}  # workflow name -> newest suite (re-triggered runs add suites on the same commit)
+                        for s in suites:
+                            if s and s.get("workflowRun"):
+                                name = s["workflowRun"]["workflow"]["name"]
+                                if name not in latest or s["createdAt"] > latest[name]["createdAt"]:
+                                    latest[name] = s
+                        by_id[x["id"]]["_awaiting_approval"] = sorted(
+                            k for k, s in latest.items() if s["conclusion"] == "ACTION_REQUIRED")
+                        by_id[x["id"]]["_never_ran"] = sorted(
+                            k for k, s in latest.items() if s["conclusion"] != "ACTION_REQUIRED"
+                            and s["conclusion"] not in (None, "SUCCESS", "NEUTRAL", "SKIPPED") and not s["checkRuns"]["totalCount"])
                     else:
                         by_id[x["id"]]["_thread_last"] = [cm for t in x["reviewThreads"]["nodes"] for cm in t["comments"]["nodes"]]
 
@@ -334,6 +366,8 @@ def analyze(n, now):
         "skipped": cnt["SKIPPED"],
         "passed": cnt["SUCCESS"],
         "last_commit": ts(c.get("committedDate")),
+        "awaiting_approval": n.get("_awaiting_approval", []),
+        "never_ran": n.get("_never_ran", []),
     }
     author = login(n["author"])
     a["author"] = author
@@ -382,10 +416,16 @@ def analyze(n, now):
         turn, why, since = "author", "draft", last_author
     elif n["mergeable"] == "CONFLICTING":
         turn, why, since = "author", "conflicts", max(filter(None, [last_author, last_other_t]))
-    elif ci_bad:
-        turn, why, since = "author", "ci_failed", a["last_commit"] or last_author
     elif dco:
         turn, why, since = "author", "dco_missing", a["last_commit"] or last_author
+    elif a["awaiting_approval"]:
+        # CI never ran: a maintainer must approve the workflow runs before CI results mean anything
+        turn, why, since = "maintainers", "workflow_approval", a["last_commit"] or last_author
+    elif a["never_ran"]:
+        # approval expired (30d) or workflow failed to start: maintainer re-runs, or author pushes
+        turn, why, since = "maintainers", "workflows_never_ran", a["last_commit"] or last_author
+    elif ci_bad:
+        turn, why, since = "author", "ci_failed", a["last_commit"] or last_author
     elif a["ci"] in ("PENDING", "EXPECTED"):
         turn, why, since = "ci", "ci_running", a["last_commit"] or last_author
     elif n["reviewDecision"] == "CHANGES_REQUESTED" and last_other_t and last_other_t > last_author:
@@ -443,7 +483,9 @@ def render_pr(i, n, a, args, now, out):
     unlisted = a["n_failed"] + a["n_pending"] - len(a["failed"]) - len(a["pending"])
     out.append(f"   ci={a['ci']} checks={a['checks_total']} passed={a['passed']} failed={a['n_failed']}[{','.join(a['failed'])}]"
                f" pending={a['n_pending']}[{','.join(a['pending'])}] skipped={a['skipped']}"
-               + (f" ({unlisted} not listed, >100 checks)" if unlisted > 0 else ""))
+               + (f" ({unlisted} not listed, >100 checks)" if unlisted > 0 else "")
+               + (f" awaiting_approval={len(a['awaiting_approval'])}[{','.join(a['awaiting_approval'])}]" if a["awaiting_approval"] else "")
+               + (f" never_ran={len(a['never_ran'])}[{','.join(a['never_ran'])}]" if a["never_ran"] else ""))
     out.append(f"   mergeable={n['mergeable']} merge_state={n['mergeStateStatus']} review={n['reviewDecision'] or '-'}")
     rv = a["reviews"]
     if any(rv.values()) or a["requested"]:
@@ -476,6 +518,44 @@ def render_pr(i, n, a, args, now, out):
     if args.body:
         body = bump_body(n.get("body")) if is_bot(n["author"]) else n.get("body")
         out.append(f"   body: {one_line(body, args.body)}")
+
+
+def is_ready(n, a):
+    """Only an approval or the merge itself is missing: CI green (policy-only failures allowed), no conflicts,
+    not draft, workflows approved, no outstanding change requests."""
+    return (n["state"] == "OPEN" and a["turn"] in ("merge", "reviewers")
+            and n["reviewDecision"] != "CHANGES_REQUESTED")
+
+
+def render_line(n, a, now, out):
+    """One line per PR: enough to triage, details via default format."""
+    ref = f"{n['repository']['nameWithOwner']}#{n['number']}"
+    who = turn_who(n, a)
+    parts = [ref]
+    if n["isDraft"]:
+        parts.append("draft")
+    if "mine" in a:
+        parts.append(f"mine={a['mine']}")
+    if n["state"] == "OPEN":
+        parts.append(f"turn={a['turn']}" + (f"({who})" if who and who != a["turn"] else "") + f" reason={a['why']} waiting={a['waiting_days']}d")
+    else:
+        parts.append(f"state={n['state'].lower()}@{(n['mergedAt'] or n['closedAt'])[:10]}")
+    ci = f"ci={a['ci']}({a['passed']}/{a['checks_total']})"
+    if a["failed"] or a["n_failed"]:
+        ci += f" failed=[{','.join(a['failed']) or a['n_failed']}]"
+    if a["awaiting_approval"]:
+        ci += f" awaiting_approval={len(a['awaiting_approval'])}"
+    if a["never_ran"]:
+        ci += f" never_ran={len(a['never_ran'])}"
+    parts.append(ci)
+    if a["policy"]:
+        parts.append(f"policy={','.join(a['policy'])}")
+    parts.append(f"merge={n['mergeable']}/{n['mergeStateStatus']} review={n['reviewDecision'] or '-'}")
+    rv = a["reviews"]
+    if rv["APPROVED"]:
+        parts.append(f"approved=[{','.join(rv['APPROVED'])}]")
+    parts.append(f"author={a['author']} age={days(ts(n['createdAt']), now)}d | {one_line(n['title'], 80)}")
+    out.append(" ".join(parts))
 
 
 def merge_methods(nodes):
@@ -613,8 +693,9 @@ def cmd_status(argv):
   gh-activity status --stats --limit=0 keycloak/keycloak      # repo counts only
   gh-activity status --stats --limit=50 --sort=waiting keycloak/keycloak
   gh-activity status --body=3000 --author=app/dependabot tsaarni/echoserver
+  gh-activity status --ready --format=line projectcontour/contour   # approve/merge candidates, one line each
 
-turn: author | reviewers | merge (approved/ready, maintainers to merge) | maintainers (bot PR stuck) | ci (running)
+turn: author | reviewers | merge (approved/ready, maintainers to merge) | maintainers (bot PR stuck, workflow_approval, workflows_never_ran) | ci (running)
 waiting: days since the turn started (last author push/comment, last review/comment by others, approval)
 """)
     ap.add_argument("repos", nargs="*", metavar="owner/repo")
@@ -629,6 +710,9 @@ waiting: days since the turn started (last author push/comment, last review/comm
     ap.add_argument("--comments", type=int, default=3, help="last N comments per PR (default 3)")
     ap.add_argument("--body", type=int, default=0, metavar="N", help="include first N chars of PR body (release notes etc.), default 0 = off")
     ap.add_argument("--top", type=int, metavar="N", help="show only first N PRs after sorting (fetch stays --limit; use for 'top N')")
+    ap.add_argument("--ready", action="store_true",
+                    help="only open PRs where just an approval or the merge is missing (turn=merge|reviewers, no changes requested)")
+    ap.add_argument("--format", choices=["full", "line"], default="full", help="full (default) or line: one line per PR")
     args = ap.parse_args(argv)
     for r in args.repos:
         if not REPO_RE.fullmatch(r):
@@ -646,6 +730,8 @@ waiting: days since the turn started (last author push/comment, last review/comm
         ap.error("--mine works on open PRs only")
     if args.mine and not args.limit:
         ap.error("--mine needs --limit >= 1")
+    if args.ready and args.state != "open":
+        ap.error("--ready works on open PRs only")
     args.sort = args.sort or ("waiting" if args.mine else "repo")
 
     now = datetime.now(timezone.utc)
@@ -664,6 +750,10 @@ waiting: days since the turn started (last author push/comment, last review/comm
                 out.append(f"warning: search caps at {SEARCH_CAP} results; narrow with --since/--author")
     if args.stats:
         out += repo_stats(api, args) + fetched_stats(items)
+    if args.ready:
+        ready = [(n, a) for n, a in items if is_ready(n, a)]
+        out.append(f"ready={len(ready)} of {len(items)} (only approval or merge missing)")
+        items = ready
     out.append(f"api_cost={api.cost} remaining={api.remaining}")
     out += merge_methods([n for n, _ in items])
 
@@ -677,7 +767,10 @@ waiting: days since the turn started (last author push/comment, last review/comm
         out.append(f"top={args.top} of {len(ranked)} (sorted by {args.sort})")
         ranked = ranked[:args.top]
     for i, (n, a) in enumerate(ranked, 1):
-        render_pr(i, n, a, args, now, out)
+        if args.format == "line":
+            render_line(n, a, now, out)
+        else:
+            render_pr(i, n, a, args, now, out)
     print("\n".join(out))
 
 
@@ -995,6 +1088,360 @@ examples:
 
 
 # ---------------------------------------------------------------------------
+# provenance: does a dependency PR's content come from where it claims
+# ---------------------------------------------------------------------------
+
+PROV_QUERY = """
+query($o: String!, $r: String!, $n: Int!) {
+  rateLimit { cost remaining }
+  repository(owner: $o, name: $r) { pullRequest(number: $n) {
+    url state isCrossRepository headRefName headRefOid baseRefOid
+    author { __typename login }
+    files(first: 100) { totalCount nodes { path } }
+    timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 50) { nodes {
+      ... on HeadRefForcePushedEvent { createdAt actor { __typename login } } } } } }
+}
+"""
+GO_FILE = re.compile(r"(^|/)go\.(mod|sum)$")
+ACTION_FILE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$|(^|/)action\.ya?ml$")
+OTHER_MANIFEST = re.compile(
+    r"(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(txt|in)|poetry\.lock"
+    r"|pyproject\.toml|Pipfile(\.lock)?|uv\.lock|Cargo\.(toml|lock)|Gemfile(\.lock)?|pom\.xml|build\.gradle(\.kts)?"
+    r"|gradle-wrapper\.properties|libs\.versions\.toml|Dockerfile[^/]*|[^/]*\.dockerfile|composer\.(json|lock)|go\.work(\.sum)?)$")
+USES = re.compile(r"^\s*-?\s*uses:\s*['\"]?([^\s'\"@#]+)@([^\s'\"#]+)['\"]?\s*(?:#\s*(\S+))?")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+COOLDOWN_DAYS = 3  # versions younger than this: malicious releases are usually caught and yanked within days
+SEVERITY = {"OK": 0, "INFO": 0, "SKIP": 1, "WARN": 2, "FAIL": 3}
+
+
+def gh_rest(path, raw=False, paginate=False):
+    """GET via gh api. Returns text, or None on 404."""
+    cmd = ["gh", "api"] + (["-H", "Accept: application/vnd.github.raw"] if raw else []) + (["--paginate"] if paginate else []) + [path]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        if "404" in p.stderr or "Not Found" in p.stderr:
+            return None
+        raise RuntimeError(f"gh api {path}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def http_get(url):
+    """-> (status, text); status 0 on network error."""
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+    except (urllib.error.URLError, TimeoutError) as e:
+        return 0, str(e)
+
+
+def go_escape(path):
+    return re.sub(r"[A-Z]", lambda m: "!" + m.group().lower(), path)
+
+
+def parse_gosum(text):
+    """-> set of (module, version, hash); version keeps a /go.mod suffix."""
+    out = set()
+    for line in (text or "").splitlines():
+        f = line.split()
+        if len(f) == 3:
+            out.add(tuple(f))
+    return out
+
+
+def parse_requires(text, direct_only=False):
+    """go.mod text -> {module path: version} from require lines (block and single).
+    direct_only: skip `// indirect` lines (go >= 1.17 lists every module, so those explain nothing)."""
+    req, block = {}, False
+    for line in (text or "").splitlines():
+        if direct_only and "// indirect" in line:
+            continue
+        s = line.split("//")[0].strip()
+        if s.startswith("require ("):
+            block = True
+            continue
+        if block and s == ")":
+            block = False
+            continue
+        f = s.split()
+        if block and len(f) >= 2:
+            req[f[0]] = f[1]
+        elif len(f) >= 3 and f[0] == "require":
+            req[f[1]] = f[2]
+    return req
+
+
+def resolve_tag(owner, repo, tag):
+    """Tag name -> commit SHA (dereferences annotated tags), None if no such tag."""
+    t = gh_rest(f"repos/{owner}/{repo}/git/ref/tags/{tag}")
+    if not t:
+        return None
+    obj = json.loads(t)["object"]
+    for _ in range(5):
+        if obj["type"] != "tag":
+            break
+        obj = json.loads(gh_rest(f"repos/{owner}/{repo}/git/tags/{obj['sha']}"))["object"]
+    return obj["sha"] if obj["type"] == "commit" else None
+
+
+def check_gosum(path, base_txt, head_txt, now, pool, gomod_txt=None):
+    """Added go.sum lines vs sum.golang.org, new modules and who requires them, version age.
+    gomod_txt: head go.mod of the same module, for new direct requires."""
+    res = []
+    base, head = parse_gosum(base_txt), parse_gosum(head_txt)
+    added = head - base
+    if not added:
+        return [("OK", f"{path}: no new checksums to check")]
+    # sum.golang.org: one lookup per module@version returns both the h1 and /go.mod lines
+    keys = sorted({(m, v.removesuffix("/go.mod")) for m, v, _ in added})
+    looked = dict(zip(keys, pool.map(lambda k: http_get(f"https://sum.golang.org/lookup/{go_escape(k[0])}@{k[1]}"), keys)))
+    bad, missing, neterr = [], [], []
+    for m, v, h in sorted(added):
+        st, body = looked[(m, v.removesuffix("/go.mod"))]
+        if st == 200:
+            if f"{m} {v} {h}" not in body:
+                bad.append(f"{m} {v}")
+        elif st in (404, 410):
+            missing.append(f"{m} {v}")
+        else:
+            neterr.append(f"{m} {v}")
+    if bad:
+        res.append(("FAIL", f"{path}: checksum differs from the official Go checksum database (sum.golang.org), code is not what everyone else downloads: {', '.join(bad)}"))
+    if missing:
+        res.append(("WARN", f"{path}: version unknown to the official Go checksum database (private module, or never published): {', '.join(missing)}"))
+    if neterr:
+        res.append(("SKIP", f"{path}: could not reach the Go checksum database, not checked: {', '.join(neterr)}"))
+    if not (bad or missing or neterr):
+        res.append(("OK", f"{path}: all {len(added)} new checksums match the official Go checksum database, so the code is the same everyone else downloads"))
+
+    # changed module versions (new or bumped) and modules new to the graph
+    base_pairs = {(m, v.removesuffix("/go.mod")) for m, v, _ in base}
+    changed = sorted({(m, v.removesuffix("/go.mod")) for m, v, _ in added} - base_pairs)
+    base_mods = {m for m, _, _ in base}
+    new_mods = sorted({m for m, _ in changed} - base_mods)
+    mods = dict(zip(changed, pool.map(
+        lambda k: parse_requires(http_get(f"https://proxy.golang.org/{go_escape(k[0])}/@v/{k[1]}.mod")[1]), changed)))
+    gomod_dir = path.removesuffix("go.sum") + "go.mod"
+    direct = parse_requires(gomod_txt, direct_only=True)
+    if new_mods:
+        explained, unexplained = [], []
+        for nm in new_mods:
+            parents = ([f"{gomod_dir} (direct)"] if nm in direct else []) + \
+                      [f"{m}@{v}" for (m, v), req in mods.items() if nm in req and m != nm]
+            ver = max((v for m, v in changed if m == nm), default="?")
+            if parents:
+                explained.append(f"{nm}@{ver} <- {parents[0]}" + (f" (+{len(parents) - 1} more)" if len(parents) > 1 else ""))
+            else:
+                unexplained.append(f"{nm}@{ver}")
+        if explained:
+            res.append(("INFO", f"{path}: new dependencies, each pulled in by an updated dependency: {'; '.join(explained)}"))
+        if unexplained:
+            res.append(("WARN", f"{path}: new dependencies that no updated dependency asks for, check why they were added: {', '.join(unexplained)}"))
+    else:
+        res.append(("OK", f"{path}: no new dependencies added, only versions changed"))
+
+    # release age of changed versions (proxy .info Time; pseudo-versions = commit time)
+    infos = list(pool.map(lambda k: http_get(f"https://proxy.golang.org/{go_escape(k[0])}/@v/{k[1]}.info"), changed))
+    ages = []
+    for (m, v), (st, body) in zip(changed, infos):
+        if st == 200:
+            try:
+                ages.append(((now - ts(json.loads(body)["Time"])).days, f"{m}@{v}"))
+            except (ValueError, KeyError):
+                pass
+    young = sorted(a for a in ages if a[0] < COOLDOWN_DAYS)
+    if young:
+        res.append(("WARN", f"{path}: released less than {COOLDOWN_DAYS} days ago (malicious releases are usually caught within days): " + ", ".join(f"{n} ({d}d)" for d, n in young)))
+    elif ages:
+        d, n = min(ages)
+        res.append(("OK", f"{path}: newest updated version {n} was released {d} days ago (not a fresh release)"))
+    return res
+
+
+def check_gomod(path, base_txt, head_txt):
+    res = []
+    added = set((head_txt or "").splitlines()) - set((base_txt or "").splitlines())
+    repl = [l.strip() for l in added if "=>" in l.split("//")[0]]
+    if repl:
+        res.append(("WARN", f"{path}: adds a replace directive, which swaps a dependency for other code: {'; '.join(repl)}"))
+    tool = [l.strip() for l in added if re.match(r"^\s*(go|toolchain)\s+\S+", l)]
+    if tool:
+        res.append(("WARN", f"{path}: changes the required Go version: {', '.join(tool)}"))
+    if not res:
+        res.append(("OK", f"{path}: no dependency swapped (replace) and required Go version unchanged"))
+    return res
+
+
+def check_actions(path, base_txt, head_txt):
+    res = []
+    base_uses = {m.groups() for l in (base_txt or "").splitlines() if (m := USES.match(l))}
+    seen = set()
+    for line in (head_txt or "").splitlines():
+        m = USES.match(line)
+        if not m:
+            continue
+        name, ref, comment = m.groups()
+        # compare with the tag comment: a changed comment on an unchanged SHA is a lie about the version
+        if (name, ref, comment) in base_uses or (name, ref, comment) in seen or name.startswith(("./", "docker://")):
+            continue
+        seen.add((name, ref, comment))
+        owner, repo = name.split("/")[:2]
+        if not SHA_RE.fullmatch(ref):
+            res.append(("WARN", f"{path}: {name}@{ref} uses a movable tag, not a fixed commit"))
+            continue
+        if comment:
+            tag_sha = resolve_tag(owner, repo, comment)
+            if tag_sha == ref:
+                res.append(("OK", f"{path}: {name} pinned commit {ref[:12]} is exactly what upstream tag {comment} points to"))
+            elif tag_sha is None:
+                res.append(("FAIL", f"{path}: {name} claims version {comment}, but upstream has no such tag (pinned commit {ref[:12]})"))
+            else:
+                res.append(("FAIL", f"{path}: {name} claims version {comment}, but pins commit {ref[:12]}; upstream {comment} is {tag_sha[:12]}"))
+        else:
+            info = json.loads(gh_rest(f"repos/{owner}/{repo}") or "{}")
+            cmp = gh_rest(f"repos/{owner}/{repo}/compare/{info.get('default_branch', 'HEAD')}...{ref}")
+            status = json.loads(cmp)["status"] if cmp else "missing"
+            if status in ("behind", "identical"):
+                res.append(("OK", f"{path}: {name} pinned commit {ref[:12]} is in upstream's main history (no version comment to compare)"))
+            else:
+                res.append(("FAIL", f"{path}: {name} pinned commit {ref[:12]} is not in upstream's main history ({status}), may come from a fork"))
+        c = gh_rest(f"repos/{owner}/{repo}/commits/{ref}")
+        if c:
+            age = (datetime.now(timezone.utc) - ts(json.loads(c)["commit"]["committer"]["date"])).days
+            if age < COOLDOWN_DAYS:
+                res.append(("WARN", f"{path}: {name} pinned commit {ref[:12]} is only {age} days old (less than {COOLDOWN_DAYS})"))
+    if not res:
+        res.append(("OK", f"{path}: no GitHub Action versions changed"))
+    return res
+
+
+def provenance_pr(o, r, n, api, pool, now):
+    """-> (url, [(level, message)])."""
+    d = gh_graphql(PROV_QUERY, {"o": o, "r": r, "n": n})
+    api.cost += d["rateLimit"]["cost"]
+    api.remaining = d["rateLimit"]["remaining"]
+    pr = (d.get("repository") or {}).get("pullRequest")
+    if not pr:
+        return f"{o}/{r}#{n}", [("FAIL", "PR not found or no access")]
+    res = []
+    bot = pr["author"] and pr["author"]["__typename"] == "Bot"
+    author = login(pr["author"])
+
+    # identity: bot app, same-repo branch, commits authored by the bot and signed by GitHub, no foreign force pushes
+    if bot:
+        if pr["isCrossRepository"]:
+            res.append(("FAIL", f"opened by: bot {author}, but from a fork, real bot PRs come from a branch in this repo"))
+        else:
+            res.append(("OK", f"opened by: the real {author} app, from a branch in this repo (not a fork)"))
+    else:
+        res.append(("INFO", f"opened by: {author} (a person, not a bot), so only the file contents are checked"))
+    commits = json.loads(gh_rest(f"repos/{o}/{r}/pulls/{n}/commits?per_page=100") or "[]")
+    expect = f"{author}[bot]"
+    own, other, unsigned = 0, [], []
+    for c in commits:
+        who = (c.get("author") or {}).get("login") or c["commit"]["author"]["name"]
+        signed = c["commit"]["verification"]["verified"]
+        if bot and who == expect and signed:
+            own += 1
+        elif bot and who == expect:
+            unsigned.append(c["sha"][:10])
+        else:
+            other.append(f"{who} {c['sha'][:10]}" + ("" if c["commit"]["verification"]["verified"] else " unsigned")
+                         + f" \"{one_line(c['commit']['message'].splitlines()[0], 50)}\"")
+    if bot:
+        if unsigned:
+            res.append(("FAIL", f"commits: claim to be from {expect} but lack GitHub's signature, may be forged: {', '.join(unsigned)}"))
+        if other:
+            res.append(("WARN", f"commits: {len(other)} made by someone other than {expect}, review what they changed: {'; '.join(other)}"))
+        if own and not unsigned and not other:
+            res.append(("OK", f"commits: all {own} made by {expect} and signed by GitHub, nobody else changed the PR"))
+        foreign = [f"{(e.get('actor') or {}).get('login', '?')} {e['createdAt'][:10]}" for e in pr["timelineItems"]["nodes"]
+                   if e and (e.get("actor") or {}).get("__typename") != "Bot"]
+        res.append(("WARN", f"branch rewrites: someone other than the bot force-pushed: {', '.join(foreign)}") if foreign else ("OK", "branch rewrites: nobody but the bot force-pushed the branch"))
+    else:
+        res.append(("INFO", f"commits: {len(commits)}, of which {sum(not c['commit']['verification']['verified'] for c in commits)} unsigned"))
+
+    # files: dependency files are checked; anything else on a bot PR is unexpected
+    files = [f["path"] for f in pr["files"]["nodes"]]
+    if pr["files"]["totalCount"] > len(files):
+        res.append(("WARN", f"files: {pr['files']['totalCount']} changed, only the first {len(files)} were checked"))
+    other_manifest = [p for p in files if OTHER_MANIFEST.search(p)]
+    unexpected = [p for p in files if not (GO_FILE.search(p) or ACTION_FILE.search(p) or OTHER_MANIFEST.search(p))]
+    if other_manifest:
+        res.append(("SKIP", f"files: dependency files of a type this tool cannot check (npm, pip, Docker…), not verified: {', '.join(other_manifest)}"))
+    if unexpected:
+        res.append(("WARN" if bot else "INFO", f"files: {'changes files that are not dependency files' if bot else 'not dependency files, not checked'}: {', '.join(unexpected)}"))
+    elif bot:
+        res.append(("OK", f"files: only dependency files changed: {', '.join(files)}"))
+
+    # content: compare files at the merge base and at the head (patches are truncated for big files)
+    checked = [p for p in files if GO_FILE.search(p) or ACTION_FILE.search(p)]
+    if checked:
+        mb = gh_rest(f"repos/{o}/{r}/compare/{pr['baseRefOid']}...{pr['headRefOid']}")
+        merge_base = json.loads(mb)["merge_base_commit"]["sha"] if mb else pr["baseRefOid"]
+        for p in checked:
+            base_txt = gh_rest(f"repos/{o}/{r}/contents/{p}?ref={merge_base}", raw=True)
+            head_txt = gh_rest(f"repos/{o}/{r}/contents/{p}?ref={pr['headRefOid']}", raw=True)
+            if p.endswith("go.sum"):
+                gomod = gh_rest(f"repos/{o}/{r}/contents/{p.removesuffix('go.sum')}go.mod?ref={pr['headRefOid']}", raw=True)
+                res += check_gosum(p, base_txt, head_txt, now, pool, gomod)
+            elif p.endswith("go.mod"):
+                res += check_gomod(p, base_txt, head_txt)
+            else:
+                res += check_actions(p, base_txt, head_txt)
+    elif not other_manifest:
+        res.append(("INFO", "files: no dependency files changed, nothing to check"))
+    return pr["url"], res
+
+
+def cmd_provenance(argv):
+    ap = argparse.ArgumentParser(
+        prog="gh-activity provenance",
+        description="Does a dependency PR's content come from where it claims? Read-only; GitHub, sum.golang.org, proxy.golang.org.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"""checks (each output line says what was checked and the result):
+  opened by        bot PR: opened by the real bot app, from a branch in this repo (not a fork)
+  commits          bot PR: every commit made by the bot and signed by GitHub, i.e. nobody else changed the PR
+  branch rewrites  bot PR: nobody but the bot force-pushed
+  files            only dependency files changed; npm/pip/Docker… files are listed as not verified
+  go.sum           new checksums match the official Go checksum database (sum.golang.org), so the code is
+                   what everyone else downloads (go itself trusts lines already in go.sum)
+                   new dependencies are pulled in by an updated dependency, not added from nowhere
+                   updated versions are not fresh releases (< {COOLDOWN_DAYS} days)
+  go.mod           no replace directive (swaps a dependency for other code), Go version unchanged
+  actions          pinned commit is exactly what the claimed upstream version tag points to
+not detected: a malicious release published by the real upstream maintainers; bugs in upstream code.
+levels: OK INFO | SKIP (could not check) | WARN (a person should look) | FAIL (contradicts claimed origin). exit 1 on FAIL.
+refs: https://github.com/o/r/pull/N | o/r#N (or one per line on stdin)
+example:
+  gh-activity provenance projectcontour/contour#7875 projectcontour/contour#7879
+""")
+    ap.add_argument("refs", nargs="*")
+    args = ap.parse_args(argv)
+    refs = args.refs or ([l for l in sys.stdin if l.strip()] if not sys.stdin.isatty() else [])
+    parsed = [p for p in (parse_ref(x) for x in refs) if p]
+    for x in refs:
+        if not parse_ref(x):
+            print(f"warning: unrecognized ref {x.strip()!r}", file=sys.stderr)
+    if not parsed:
+        ap.error("give PR refs")
+    api, now, out, worst = Api(), datetime.now(timezone.utc), [], 0
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for o, r, n in parsed:
+            try:
+                url, res = provenance_pr(o, r, n, api, pool, now)
+            except RuntimeError as e:
+                url, res = f"{o}/{r}#{n}", [("SKIP", f"error: {e}")]
+            level = max((lv for lv, _ in res), key=lambda lv: SEVERITY[lv], default="OK")
+            level = "OK" if SEVERITY[level] == 0 else level
+            worst = max(worst, SEVERITY[level])
+            out += ["", f"{url} verdict={level}"] + [f"   {lv:<4} {msg}" for lv, msg in res]
+    print(f"api_cost={api.cost} remaining={api.remaining}" + "\n".join(out))
+    sys.exit(1 if worst >= SEVERITY["FAIL"] else 0)
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -1004,13 +1451,14 @@ commands:
   status    current PR status: CI, conflicts, reviews, threads, whose turn + waiting; --mine; --stats
   history   user's contributions over a period: PRs/issues authored, PRs reviewed, items commented
   inspect   details of specific PRs/issues: body, files, reviews, inline comments, comments
+  provenance  does a dependency PR's content come from where it claims (bot identity, go.sum, action pins)
 
 gh-activity <command> --help for options
 """
 
 
 def main():
-    cmds = {"status": cmd_status, "history": cmd_history, "inspect": cmd_inspect}
+    cmds = {"status": cmd_status, "history": cmd_history, "inspect": cmd_inspect, "provenance": cmd_provenance}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(USAGE, file=sys.stderr if len(sys.argv) >= 2 and sys.argv[1] not in ("-h", "--help") else sys.stdout)
         sys.exit(0 if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help") else 2)
