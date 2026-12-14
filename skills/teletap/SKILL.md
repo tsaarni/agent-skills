@@ -22,6 +22,15 @@ This file covers the session, selectors, the fault API and inspection. Read the 
 | [references/pcap.md](references/pcap.md) | packet captures, TLS keys, reading them with tshark (also read events.md) |
 | [references/files.md](references/files.md) | listing, reading, writing, copying, moving and removing files in containers, also those without a shell |
 
+## Deploy
+
+If the cluster has no running pods with label `app=teletap` in namespace `teletap`, deploy it:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/tsaarni/teletap/main/deploy/teletap.yaml
+kubectl -n teletap rollout status daemonset/teletap --timeout=120s
+```
+
 ## Start a session
 
 Run the driver in a [pysess](https://github.com/tsaarni/pysess) session. Stdlib only.
