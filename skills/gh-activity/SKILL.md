@@ -84,6 +84,7 @@ Follow [dependabot.md](dependabot.md). Run no other command from this file.
 
 ## Output
 
+- In replies, link every PR/issue reference: `[#N](https://github.com/<repo>/pull/N)` (`/issues/N` for issues).
 - Check header first: `matched` vs `shown` (`truncated` → raise `--limit` / narrow), `bots_hidden`, `ranges`. Big repo → start with `--stats --limit=0`.
 - `turn=author|reviewers(<who>)|merge|maintainers|ci reason=… waiting=Nd [policy=label_missing]`
   - reasons: `draft conflicts dco_missing workflow_approval workflows_never_ran ci_failed ci_running changes_requested feedback_from_X approved_by_X_needs_more awaiting_review awaiting_re-review approved ready`; `(bot_pr)` suffix = bot PR, maintainers must act.
