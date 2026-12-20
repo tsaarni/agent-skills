@@ -16,20 +16,11 @@ This file covers the session, selectors, the fault API and inspection. Read the 
 | [references/network-faults.md](references/network-faults.md) | delay, loss, rate, reject, DNS answers, redirect, closing or resetting connections, `kill`, match conditions (`tcp_flags`, `after_bytes`, `after_s`, `connections_pct`, `dns_names`) |
 | [references/cgroup-faults.md](references/cgroup-faults.md) | freezing containers, CPU, memory and disk I/O limits |
 | [references/syscall-faults.md](references/syscall-faults.md) | failing, delaying or holding syscalls |
-| [references/stats.md](references/stats.md) | `stats()`, recordings of stats over time, `ttd.compare`, thresholds |
+| [references/stats.md](references/stats.md) | `stats()`, recordings of stats over time, `ttd.compare`, thresholds, comparing versions of a workload (A/B runs, hardware counters) |
 | [references/profiles.md](references/profiles.md) | CPU profiles |
 | [references/events.md](references/events.md) | `events()`: TCP, drop, container, process, syscall and threshold events |
 | [references/pcap.md](references/pcap.md) | packet captures, TLS keys, reading them with tshark (also read events.md) |
 | [references/files.md](references/files.md) | listing, reading, writing, copying, moving and removing files in containers, also those without a shell |
-
-## Deploy
-
-If the cluster has no running pods with label `app=teletap` in namespace `teletap`, deploy it:
-
-```bash
-kubectl apply -f https://raw.githubusercontent.com/tsaarni/teletap/main/deploy/teletap.yaml
-kubectl -n teletap rollout status daemonset/teletap --timeout=120s
-```
 
 ## Start a session
 
