@@ -5,23 +5,20 @@ description: "Vault Nordix fork: new fork release after an upstream Vault releas
 
 # Vault Nordix Maintenance
 
-- Remotes: `origin` = hashicorp/vault (no push), `nordix` = Nordix/vault.
-- Branches are always `{upstream release}-nordix`, e.g. `v2.2.1-nordix` = upstream tag `v2.2.1` + Nordix cherry-picks.
-- Tags are always `{upstream release}-nordix-{sequence number}`, e.g. `v2.2.1-nordix-1`. The sequence number starts at 1 and increments for each further release of the same branch.
-- This skill covers only the first release (`-nordix-1`) of a new upstream version.
-- Never push or create releases. Show those commands to the user.
-- Never install into the user's environment (`~/go/bin`).
+- Remotes: `origin` = hashicorp/vault (never push), `nordix` = Nordix/vault.
+- Branch `v2.2.1-nordix` = upstream tag `v2.2.1` + Nordix cherry-picks.
+- Tag `v2.2.1-nordix-1`: sequence starts at 1, increments per release of the same branch. This skill covers only `-nordix-1`.
+- You push and create the draft release. Never publish: the user does.
+- Never install into `~/go/bin`.
+- Do not explain routine steps.
 
-## Human in the loop
+Wait for the user's OK (state choice + reason, 1-3 lines) on:
 
-Before the decisions below, state the choice and the reason in 1-3 lines, then wait for the user's OK:
+- upstream version to fork (step 1)
+- commits to cherry-pick (step 2)
+- continuing when a pick differs from the previous release (step 2)
 
-- Which upstream version to fork (step 1).
-- Which commits to cherry-pick (step 2).
-
-If a cherry-pick conflicts, stop. Explain the conflict to the user. Do not resolve it.
-
-Do not explain routine steps.
+Cherry-pick conflict: stop, explain, do not resolve. Any failed check: stop, show output.
 
 ## 1. Pick versions
 
@@ -29,38 +26,46 @@ Do not explain routine steps.
 git fetch origin --tags --force; git fetch nordix --tags --force
 git tag -l --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -5   # upstream
 git tag -l --sort=-v:refname '*-nordix-*' | head -3                           # nordix
-OLD=v2.2.0; OLD_TAG=v2.2.0-nordix-1   # previous Nordix release
-NEW=v2.2.1; NEW_TAG=v2.2.1-nordix-1    # new Nordix release
+OLD=v2.2.0; OLD_TAG=v2.2.0-nordix-1   # upstream base of latest Nordix release
+NEW=v2.2.1; NEW_TAG=v2.2.1-nordix-1   # upstream release to fork
 ```
-
-`NEW` is the upstream release to fork, `OLD` is the upstream release of the latest Nordix release. Propose both and wait for confirmation.
 
 ## 2. Branch and cherry-pick
 
 ```bash
-git branch --list $NEW-nordix; git ls-remote --heads nordix $NEW-nordix   # must print nothing
+git branch --list $NEW-nordix; git ls-remote --heads nordix $NEW-nordix   # empty, else stop and ask
 git checkout -b $NEW-nordix $NEW
-git log --reverse --oneline $OLD..nordix/$OLD-nordix   # Nordix commits, oldest first
+git log --reverse --oneline $OLD..nordix/$OLD-nordix   # pick from previous branch, not tag
 git cherry-pick <sha> ...
 ```
 
-If `$NEW-nordix` already exists locally or on `nordix`, stop and ask the user. Always cherry-pick from the previous Nordix release branch, not the tag. Show the commits to pick, wait for confirmation.
+Check and report in 1-3 lines:
+
+```bash
+git range-diff $OLD..nordix/$OLD-nordix $NEW..$NEW-nordix   # every line `=` (`!` = patch changed)
+files=$(git diff --name-only $NEW $NEW-nordix)
+git diff --stat $OLD $NEW -- $files                          # upstream changes in touched files
+diff <(git diff -W $OLD nordix/$OLD-nordix | grep -vE '^(index |@@)') \
+     <(git diff -W $NEW $NEW-nordix | grep -vE '^(index |@@)')   # empty = changed functions identical to previous release
+```
+
+If `!` or non-empty function diff: show differences, explain upstream's change, wait for OK.
 
 ## 3. Test build
 
-Do not use `make`: it installs into `$GOBIN` and enforces `.go-version`. Build the production binary directly, in the background with `runagent`:
+No `make` (installs into `$GOBIN`, enforces `.go-version`):
 
 ```bash
 runagent run -n vault-build -e CGO_ENABLED=0 -- nice -n 19 go build -p 4 -tags ui -o bin/vault ./command/server/cmd; runagent wait vault-build; runagent logs vault-build --last 30
-runagent ps vault-build   # exit code 0 = success
-bin/vault version
+runagent ps vault-build   # exit code 0
+bin/vault version         # Vault $NEW
 ```
 
-If the package path or tags fail, check `BUILD_SOURCE` and `BUILD_TAGS` in `scripts/build.sh`.
+Package path or tags fail: see `BUILD_SOURCE`, `BUILD_TAGS` in `scripts/build.sh`.
 
 ## 4. Release notes
 
-Write to `/tmp/vault-nordix-release-notes.md`. Previous example: `gh release view $OLD_TAG --repo Nordix/vault`.
+`/tmp/vault-nordix-release-notes.md`, one bullet per Nordix commit. Previous: `gh release view $OLD_TAG --repo Nordix/vault`. Unknown `{N}` (related upstream issue/PR): ask.
 
 ```markdown
 This release is based on Vault [{NEW}](https://github.com/hashicorp/vault/releases/tag/{NEW}) with following additional changes:
@@ -70,21 +75,44 @@ This release is based on Vault [{NEW}](https://github.com/hashicorp/vault/releas
 **Full Changelog**: https://github.com/Nordix/vault/commits/{NEW_TAG}
 ```
 
-One bullet per Nordix commit. `{N}` is the upstream issue or PR the change relates to. Ask the user if unknown.
+## 5. Verify before push
 
-## 5. Release (user runs)
-
-Show these commands to the user. Do not run them.
+No tests.
 
 ```bash
-git push nordix $NEW-nordix refs/tags/$NEW --no-verify   # branch + upstream tag (not --tags)
-gh release create $NEW_TAG --repo Nordix/vault --draft --target $NEW-nordix --title $NEW_TAG --notes-file /tmp/vault-nordix-release-notes.md
+git log --oneline --decorate -n $(( $(git rev-list --count $NEW..$NEW-nordix) + 1 )) $NEW-nordix   # show user: picks, then (tag: $NEW)
+git rev-list --count $OLD..nordix/$OLD-nordix; git rev-list --count $NEW..$NEW-nordix   # equal
+git rev-parse "$NEW^{commit}"; git ls-remote origin "refs/tags/$NEW" "refs/tags/$NEW^{}" | cut -f1 | tail -1   # equal
+git status --porcelain --untracked-files=no   # empty
 ```
 
-The upstream tag `$NEW` is pushed to `nordix` so that compare and changelog links against it work. The release is a draft. The `$NEW_TAG` tag does not exist yet. GitHub creates it from `$NEW-nordix` (`--target`). `gh release create` prints the draft URL. To print it again:
+## 6. Release
 
 ```bash
-gh api repos/Nordix/vault/releases --jq ".[] | select(.draft and .tag_name==\"$NEW_TAG\") | .html_url"
+git push nordix $NEW-nordix refs/tags/$NEW --no-verify   # upstream tag for compare/changelog links; not --tags
+gh release create $NEW_TAG --repo Nordix/vault --draft --target $NEW-nordix --title $NEW_TAG --notes-file /tmp/vault-nordix-release-notes.md   # GitHub creates $NEW_TAG on publish
 ```
 
-Tell the user to open that URL, review, and press Publish. Final release page: https://github.com/Nordix/vault/releases/tag/$NEW_TAG
+```bash
+git ls-remote nordix refs/heads/$NEW-nordix | cut -f1; git rev-parse $NEW-nordix   # equal
+gh api repos/Nordix/vault/releases --jq ".[] | select(.draft and .tag_name==\"$NEW_TAG\") | {name, target_commitish, html_url}"   # $NEW_TAG, $NEW-nordix
+diff -B <(gh api repos/Nordix/vault/releases --jq ".[] | select(.tag_name==\"$NEW_TAG\") | .body" | tr -d '\r') /tmp/vault-nordix-release-notes.md   # empty
+```
+
+Give the user `html_url` to review and publish. Final page: https://github.com/Nordix/vault/releases/tag/$NEW_TAG
+
+After the user publishes:
+
+```bash
+git ls-remote nordix refs/tags/$NEW_TAG | cut -f1; git rev-parse $NEW-nordix   # equal
+```
+
+## 7. Release mail
+
+Show exactly:
+
+```text
+Subject: vault {NEW_TAG} release
+
+Here is new vault nordix fork release https://github.com/Nordix/vault/releases/tag/{NEW_TAG}
+```

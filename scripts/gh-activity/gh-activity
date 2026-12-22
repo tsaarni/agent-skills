@@ -65,8 +65,8 @@ CHECKS_QUERY = """
 query($ids: [ID!]!) {
   rateLimit { cost remaining }
   nodes(ids: $ids) { ... on PullRequest { id commits(last: 1) { nodes { commit { statusCheckRollup {
-    contexts(first: 100) { nodes {
-      ... on CheckRun { name conclusion status }
+    contexts(first: 100) { totalCount nodes {
+      ... on CheckRun { name conclusion status startedAt checkSuite { workflowRun { workflow { name } } } }
       ... on StatusContext { context state } } } } } } } } }
 }
 """
@@ -211,7 +211,9 @@ class Api:
                         continue
                     if key == "checks":
                         c = x["commits"]["nodes"][0]["commit"]["statusCheckRollup"] if x["commits"]["nodes"] else None
-                        by_id[x["id"]]["_check_nodes"] = ((c or {}).get("contexts") or {}).get("nodes", [])
+                        ctx = (c or {}).get("contexts") or {}
+                        by_id[x["id"]]["_check_nodes"] = ctx.get("nodes", [])
+                        by_id[x["id"]]["_check_nodes_complete"] = len(ctx.get("nodes", [])) == ctx.get("totalCount")
                     elif key == "approval":
                         suites = x["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"] if x["commits"]["nodes"] else []
                         latest = {}  # workflow name -> newest suite (re-triggered runs add suites on the same commit)
@@ -354,11 +356,25 @@ def analyze(n, now):
     cnt = Counter()
     for x in ctx.get("checkRunCountsByState", []) + ctx.get("statusContextCountsByState", []):
         cnt[x["state"]] += x["count"]
-    names = [((x.get("name") or x.get("context")), (x.get("conclusion") or x.get("state") or x.get("status")))
-             for x in n.get("_check_nodes", []) if x]
+    # Re-runs on the same commit (e.g. label check re-triggered by adding the label) add check runs without
+    # removing the old ones, and the rollup state still counts the old failure: keep the newest run per check.
+    latest = {}
+    for x in n.get("_check_nodes", []):
+        if not x:
+            continue
+        wf = (((x.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name")
+        key = (wf, x.get("name") or x.get("context"))
+        if key not in latest or (x.get("startedAt") or "") > (latest[key].get("startedAt") or ""):
+            latest[key] = x
+    names = [(k[1], x.get("conclusion") or x.get("state") or x.get("status")) for k, x in latest.items()]
+    state = roll.get("state", "NONE")
+    if n.get("_check_nodes_complete"):  # all contexts fetched: recount from deduplicated checks
+        cnt = Counter(st for _, st in names)
+        state = ("FAILURE" if any(st in FAILED for _, st in names) else
+                 "PENDING" if any(st in PENDING for _, st in names) else "SUCCESS")
     a = {
-        "checks_total": ctx.get("totalCount", 0),
-        "ci": roll.get("state", "NONE"),
+        "checks_total": len(names) if n.get("_check_nodes_complete") else ctx.get("totalCount", 0),
+        "ci": state,
         "n_failed": sum(cnt[st] for st in FAILED),
         "n_pending": sum(cnt[st] for st in PENDING),
         "failed": [nm for nm, st in names if st in FAILED],
