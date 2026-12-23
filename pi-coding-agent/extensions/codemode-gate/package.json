@@ -1,0 +1,7 @@
+{
+  "name": "codemode-gate",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test", "eval": "node eval.ts" },
+  "pi": { "extensions": ["./index.ts"] }
+}
