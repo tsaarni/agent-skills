@@ -244,6 +244,85 @@ class TestWorkspaceEdit(unittest.TestCase):
         e.undo()
         self.assertEqual(git(self.root, "status", "--short"), "")
 
+    def test_rename_directory(self):
+        r = self.root
+        (r / "sub/deep").mkdir()
+        (r / "sub/deep/c.txt").write_text("gamma\n")
+        git(r, "add", "-A")
+        rename = {
+            "kind": "rename",
+            "oldUri": lsp._uri(str(r / "sub")),
+            "newUri": lsp._uri(str(r / "x/new")),
+        }
+        e = edit(r, rename, text_edit(r / "x/new/b.txt", (rng(0, 0, 4), "BETA")))
+        e.apply()
+        self.assertFalse((r / "sub").exists())
+        self.assertEqual((r / "x/new/b.txt").read_text(), "BETA alpha\n")
+        self.assertEqual((r / "x/new/deep/c.txt").read_text(), "gamma\n")
+        e.undo()
+        self.assertFalse((r / "x").exists())
+        self.assertEqual((r / "sub/b.txt").read_text(), "beta alpha\n")
+        self.assertEqual((r / "sub/deep/c.txt").read_text(), "gamma\n")
+
+    def test_delete_directory(self):
+        r = self.root
+        old, new = r / "sub/b.txt", r / "new/b.txt"
+        (r / "sub/c.txt").write_text("gamma\n")
+        git(r, "add", "-A")
+        e = edit(
+            r,
+            {"kind": "rename", "oldUri": lsp._uri(str(old)), "newUri": lsp._uri(str(new))},
+            {"kind": "delete", "uri": lsp._uri(str(r / "sub"))},
+        )
+        self.assertIn("1 move, 1 delete", repr(e))
+        e.apply()
+        self.assertFalse((r / "sub").exists())
+        self.assertEqual(new.read_text(), "beta alpha\n")
+        e.undo()
+        self.assertFalse((r / "new").exists())
+        self.assertEqual((r / "sub/c.txt").read_text(), "gamma\n")
+
+    def test_move_keeps_mode_and_allows_case_change(self):
+        a = self.root / "a.txt"
+        a.chmod(0o755)
+        for name in ("A.txt", "moved.txt"):
+            new = self.root / name
+            e = edit(
+                self.root,
+                {"kind": "rename", "oldUri": lsp._uri(str(a)), "newUri": lsp._uri(str(new))},
+                text_edit(new, (rng(0, 0, 5), "AL")),
+            )
+            e.apply()
+            names = [p.name for p in self.root.iterdir()]
+            self.assertIn(name, names)
+            self.assertNotIn("a.txt", names)
+            self.assertEqual(new.stat().st_mode & 0o777, 0o755)
+            e.undo()
+            self.assertIn("a.txt", [p.name for p in self.root.iterdir()])
+            self.assertEqual(a.read_text(), "alpha beta\nalphabet alpha\n")
+            self.assertEqual(a.stat().st_mode & 0o777, 0o755)
+
+    def test_create_and_delete_options(self):
+        r = self.root
+        a, missing = lsp._uri(str(r / "a.txt")), lsp._uri(str(r / "missing"))
+        temp = {"uri": lsp._uri(str(r / "new/.temp"))}
+        e = edit(
+            r,
+            {"kind": "create", **temp},
+            {"kind": "delete", **temp, "options": {"ignoreIfNotExists": True}},
+        )
+        self.assertEqual(e.files(), [])
+        with self.assertRaises(FileExistsError):
+            edit(r, {"kind": "create", "uri": a})
+        edit(r, {"kind": "delete", "uri": missing, "options": {"ignoreIfNotExists": True}})
+        e = edit(
+            r,
+            {"kind": "create", "uri": a, "options": {"overwrite": True}},
+            text_edit(r / "a.txt", (rng(0, 0, 0), "new\n")),
+        )
+        e.apply()
+        self.assertEqual((r / "a.txt").read_text(), "new\n")
+
 
 class LangCase:
     """Shared tests; subclasses set the fixture names."""
@@ -287,7 +366,31 @@ class LangCase:
         with self.assertRaises(lsp.AmbiguousTarget) as cm:
             self.srv.references(self.ambiguous)
         self.assertIn("[1]", str(cm.exception))
-        self.srv.references(cm.exception.candidates[1])
+        # ty has no references for the module name in an import, which is one of the candidates
+        found = [
+            c.line in [r.line for r in self.srv.references(c) if r.path == c.path]
+            for c in cm.exception.candidates
+        ]
+        self.assertGreaterEqual(sum(found), 1 if self.lang == "python" else len(found))
+
+    def test_symbols_are_targets(self):
+        name = self.cls.rsplit(":", 1)[-1]
+        s = next(
+            s
+            for s in self.srv.symbols(name)
+            if s.path == self.defs and s.text.split()[1] == name
+        )
+        refs = self.srv.references(s)
+        self.assertIn((s.path, s.line), [(r.path, r.line) for r in refs])
+        self.assertGreater(len(refs), 1)
+        self.assertIn(name, self.srv.hover(s))
+
+    def test_outline_definition_and_callers(self):
+        self.assertIn(self.func.split(".")[-1], self.srv.outline(self.defs))
+        callers = self.srv.callers(self.func)
+        self.assertIn(self.caller, callers.files())
+        call = next(c for c in callers if c.path == self.caller)
+        self.assertEqual(list(self.srv.definition(call).files()), [self.defs])
 
     def test_line_needs_needle(self):
         with self.assertRaisesRegex(ValueError, "add a needle"):
@@ -373,6 +476,15 @@ class LangCase:
             time.sleep(0.5)
         self.assertTrue(errs)
 
+    def test_sync_directory(self):
+        d = self.root / "synced"
+        d.mkdir()
+        (d / "x.txt").write_text("x\n")
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertEqual(str(self.srv.sync(["synced"])), "0 changed, 1 created, 0 deleted")
+        shutil.rmtree(d)
+        self.assertEqual(str(self.srv.sync(["synced"])), "0 changed, 0 created, 1 deleted")
+
     def test_diagnostics_of_callers_after_write(self):
         refs = self.srv.references(self.func)
         d = self.root / self.defs
@@ -403,6 +515,61 @@ class LangCase:
         git(self.root, "reset", "-q")
 
 
+class TestImplementations(unittest.TestCase):
+    """One small project for each language, because the fixtures have no such pair everywhere."""
+
+    def check(self, files, target, want):
+        root = make_repo(self, files)
+        try:
+            srv = lsp.start(str(root), timeout=180)
+        except lsp.ServerMissing as e:
+            self.skipTest(str(e))
+        self.addCleanup(srv.close)
+        if srv.lang == "java":
+            self.addCleanup(shutil.rmtree, lsp._jdtls_cmd(srv.root)[-1], True)
+        self.assertIn(want, [(x.path, x.line) for x in srv.implementations(target)])
+
+    def test_go(self):
+        code = "package m\n\ntype I interface{ F() }\n\ntype A struct{}\n\nfunc (A) F() {}\n"
+        self.check({"go.mod": "module m\n\ngo 1.21\n", "a.go": code}, "I", ("a.go", 5))
+
+    def test_python(self):
+        project = "[project]\nname = 'x'\nversion = '0'\n"
+        code = "class I: ...\n\nclass A(I): ...\n"
+        self.check({"pyproject.toml": project, "a.py": code}, "I", ("a.py", 3))
+
+    def test_typescript(self):
+        code = "export interface I { f(): void }\nexport class A implements I { f() {} }\n"
+        self.check({"tsconfig.json": "{}", "a.ts": code}, "I", ("a.ts", 2))
+
+    def test_java(self):
+        pom = (HERE / "lsp-fixtures/java/pom.xml").read_text()
+        d = "src/main/java/d/"
+        files = {
+            "pom.xml": pom,
+            d + "I.java": "package d;\npublic interface I {}\n",
+            d + "A.java": "package d;\npublic class A implements I {}\n",
+        }
+        self.check(files, "I", (d + "A.java", 2))
+
+
+class TestCrash(unittest.TestCase):
+    def test_start_again_after_a_crash(self):
+        code = "package m\n\ntype T int\n"
+        root = make_repo(self, {"go.mod": "module m\n\ngo 1.21\n", "a.go": code})
+        try:
+            srv = lsp.start(str(root))
+        except lsp.ServerMissing as e:
+            self.skipTest(str(e))
+        srv._proc.kill()
+        srv._proc.wait()
+        with self.assertRaisesRegex(lsp.ServerExited, "log: "):
+            srv.references("T")
+        again = lsp.start(str(root))
+        self.addCleanup(again.close)
+        self.assertEqual(len(again.references("T")), 1)
+
+
 class TestGo(LangCase, unittest.TestCase):
     lang, caller, defs = "go", "use.go", "greet.go"
     caller_old, caller_new = "g.Greet()", "g.Gret()"
@@ -414,6 +581,18 @@ class TestGo(LangCase, unittest.TestCase):
         (self.root / "many.go").write_text("package fixture\n\n// " + "a " * 51 + "\n")
         with self.assertRaisesRegex(lsp.TargetNotFound, "51 occurrences"):
             self.srv.references("many.go:a")
+
+    def test_rename_package(self):
+        pkg = self.root / "other"
+        e = self.srv.rename("other/other.go:1:other", "renamed")
+        e.apply()
+        self.addCleanup(lambda: e._undo is not None and e.undo())
+        self.assertFalse(pkg.exists())
+        self.assertIn("package renamed", (self.root / "renamed/other.go").read_text())
+        e.undo()
+        self.assertTrue(pkg.exists())
+        self.assertFalse((self.root / "renamed").exists())
+        self.assertEqual(git(self.root, "status", "--short"), "")
 
     def test_name_prefers_workspace_over_sdk(self):
         (self.root / "maps.go").write_text("package fixture\n\nfunc Map() {}\n")  # also sync.Map
@@ -455,6 +634,21 @@ class TestJava(LangCase, unittest.TestCase):
     ambiguous = "src/main/java/demo/Greeter.java:name"
     services = "src/**/META-INF/services/*"
     startup = 180
+
+    def test_rename_package(self):
+        old, new = (self.root / "src/main/java" / d for d in ("demo", "fresh"))
+        names = sorted(p.name for p in old.iterdir())
+        e = self.srv.rename("src/main/java/demo/Use.java:1:demo", "fresh")
+        e.apply()
+        self.addCleanup(lambda: e._undo is not None and e.undo())
+        self.assertFalse(old.exists())
+        self.assertEqual(sorted(p.name for p in new.iterdir()), names)
+        self.assertIn("package fresh;", (new / "Use.java").read_text())
+        errors = self.srv.diagnostics(str(new / "Use.java"), min_severity="error")
+        self.assertEqual(list(errors), [])
+        e.undo()
+        self.assertFalse(new.exists())
+        self.assertEqual(git(self.root, "status", "--short"), "")
 
     def test_class_name_in_its_file_is_the_class(self):
         # the name also resolves to the constructor `Greeter(String name)` and to `new Greeter`

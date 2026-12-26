@@ -302,6 +302,13 @@ def _write(path: str, text: str) -> None:
         f.write(text)
 
 
+def _remove(path: str) -> None:
+    """Remove a file and the directories that this leaves empty, as os.renames() does."""
+    os.remove(path)
+    with contextlib.suppress(OSError):
+        os.removedirs(os.path.dirname(path))
+
+
 def _sha(text: str | None) -> str | None:
     if text is None:
         return None
@@ -584,6 +591,13 @@ class WorkspaceEdit:
         )
         return self
 
+    def _files_at(self, path: str, virtual: dict[str, str]) -> list[str]:
+        """The file at path, or the files under a directory, after the operations so far."""
+        gone = {p for p, f in self._files.items() if (f.dest or f.delete) and p not in virtual}
+        disk = [os.path.join(d, n) for d, _, names in os.walk(path) for n in names]
+        inside = [p for p in {*virtual, *disk} - gone if p.startswith(path + os.sep)]
+        return inside if inside or path in gone or os.path.isdir(path) else [path]
+
     def _add_workspace_edit(self, we: dict[str, Any], enc: str) -> None:
         ops: list[dict[str, Any]] = []
         if we.get("documentChanges"):
@@ -596,19 +610,33 @@ class WorkspaceEdit:
         virtual: dict[str, str] = {}  # path after a rename -> original path
         for op in ops:
             kind = op.get("kind")
+            options = op.get("options") or {}
             if kind == "create":
                 p = _path(op["uri"])
-                if os.path.exists(p) and (op.get("options") or {}).get("ignoreIfExists"):
-                    continue
-                self._file(p, create=True)
+                if not os.path.exists(p):
+                    self._file(p, create=True)
+                    virtual[p] = p
+                elif options.get("overwrite"):
+                    f = self._file(p)
+                    f.add(0, len(f.text or ""), "")
+                elif not options.get("ignoreIfExists"):
+                    raise FileExistsError(p)
             elif kind == "rename":
                 old, new = _path(op["oldUri"]), _path(op["newUri"])
-                f = self._file(virtual.get(old, old))
-                f.dest = new
-                virtual[new] = f.path
+                for p in self._files_at(old, virtual):
+                    f = self._file(virtual.pop(p, p))
+                    f.dest = new + p[len(old) :]
+                    virtual[f.dest] = f.path
             elif kind == "delete":
-                p = _path(op["uri"])
-                self._file(virtual.get(p, p)).delete = True
+                old = _path(op["uri"])
+                if options.get("ignoreIfNotExists") and not (old in virtual or os.path.exists(old)):
+                    continue
+                # Nothing is left in a package that gopls renamed: it moves the files first.
+                for p in self._files_at(old, virtual):
+                    f = self._file(virtual.pop(p, p))
+                    f.delete = True
+                    if f.text is None:  # created by this edit, as jdtls does with a .temp file
+                        del self._files[f.path]
             else:
                 p = _path(op["textDocument"]["uri"])
                 f = self._file(virtual.get(p, p), create=True)
@@ -699,7 +727,8 @@ class WorkspaceEdit:
                 stale.append(_rel(f.path, self.root))
             if f.text is None and os.path.exists(f.path):
                 stale.append(_rel(f.path, self.root) + " (exists)")
-            if f.dest and os.path.exists(f.dest) and f.dest != f.path:
+            # The file itself exists there if only the case of its name changes on macOS.
+            if f.dest and os.path.exists(f.dest) and not os.path.samefile(f.dest, f.path):
                 stale.append(_rel(f.dest, self.root) + " (move target exists)")
         return stale
 
@@ -716,16 +745,17 @@ class WorkspaceEdit:
         try:
             for f in self._files.values():
                 if f.delete:
-                    os.remove(f.path)
+                    _remove(f.path)
                     done.append((f.path, f.text, None, None))
                     changed[f.path] = 3
                     continue
                 new = f.new_text()
                 final = f.dest or f.path
-                _write(final, new)
-                if f.dest and f.dest != f.path:
-                    os.remove(f.path)
+                if final != f.path:
+                    os.renames(f.path, final)  # keeps the mode; also makes and removes directories
                     changed[f.path] = 3
+                if new != f.text:
+                    _write(final, new)
                 done.append((f.path, f.text, final, _sha(new)))
                 changed[final] = 1 if f.text is None or f.dest else 2
         except BaseException:
@@ -744,11 +774,15 @@ class WorkspaceEdit:
             if final is None and os.path.exists(orig):
                 skipped.append(_rel(orig, self.root))
                 continue
-            if final is not None and (final != orig or text is None):
-                os.remove(final)
+            if final is not None and text is None:
+                _remove(final)
                 changed[final] = 3
-            if text is not None:
+            elif final is not None and final != orig:
+                os.renames(final, orig)
+                changed[final] = 3
+            if text is not None and _disk_sha(orig) != _sha(text):
                 _write(orig, text)
+            if text is not None:
                 changed[orig] = 2 if final == orig else 1
         _notify(changed)
         return skipped
@@ -1310,20 +1344,22 @@ class Server:
     def sync(self, paths: Iterable[str] | None = None) -> str:
         """Tell the server about files changed outside the session (git checkout, other tools).
 
-        With paths, those files; without, compares all files under the root with the last sync.
+        With paths, those files and the changed files in those directories; without, compares all
+        files under the root with the last sync.
         """
-        if paths is not None:
-            changed = {}
-            for path in paths:
-                p = self._abs(path)
+        changed = {}
+        dirs = [self.root + os.sep] if paths is None else []
+        for path in paths or ():
+            p = self._abs(path)
+            if p in self._snap or os.path.isfile(p):
                 changed[p] = 3 if not os.path.exists(p) else (2 if p in self._snap else 1)
-        else:
+            else:
+                dirs.append(p + os.sep)
+        if dirs:
             new = self._snapshot()
-            changed = {p: 3 for p in self._snap if p not in new}
-            changed.update({p: 1 for p in new if p not in self._snap})
-            changed.update(
-                {p: 2 for p, st in new.items() if p in self._snap and self._snap[p] != st}
-            )
+            for p in {*self._snap, *new}:
+                if p.startswith(tuple(dirs)) and self._snap.get(p) != new.get(p):
+                    changed[p] = 3 if p not in new else (2 if p in self._snap else 1)
         self._files_changed(changed)
         counts = collections.Counter(changed.values())
         return _Text(f"{counts[2]} changed, {counts[1]} created, {counts[3]} deleted")
@@ -1355,6 +1391,20 @@ class Server:
         s = _offset(text, starts, rng["start"]["line"], rng["start"]["character"], self.encoding)
         e = _offset(text, starts, rng["end"]["line"], rng["end"]["character"], self.encoding)
         return _loc(_rel(p, self.root), p, text, starts, s, e, raw, cls, **extra)
+
+    def _symbol_loc(self, s: dict[str, Any], cache: dict[str, tuple[str, list[int]]]) -> Any:
+        """The Location of the name of a workspace symbol. The range of the server can be the
+        whole declaration (ty), whose start is not a valid target."""
+        uri, rng = s["location"]["uri"], s["location"]["range"]
+        text, starts = self._text_of(_path(uri), cache)
+        a = _offset(text, starts, rng["start"]["line"], rng["start"]["character"], self.encoding)
+        b = _offset(text, starts, rng["end"]["line"], rng["end"]["character"], self.encoding)
+        last = _norm_symbol(s["name"]).rsplit(".", 1)[-1]
+        m = re.compile(rf"(?<!\w){re.escape(last)}(?!\w)").search(text, a, max(b, a + 1))
+        if m:
+            a, b = m.span()
+        p = _path(uri)
+        return _loc(_rel(p, self.root), p, text, starts, a, b, s)
 
     def _locs(self, result: Any) -> Locations:
         if result is None:
@@ -1600,17 +1650,13 @@ class Server:
         cache: dict[str, tuple[str, list[int]]] = {}
         if len(matches) > 1:
             cands = Locations(
-                self._range_loc(s["location"]["uri"], s["location"]["range"], s, cache)
+                self._symbol_loc(s, cache)
                 for s in matches
             )
             raise AmbiguousTarget(name, cands)
-        loc = matches[0]["location"]
-        d = self._doc(_path(loc["uri"]))
-        r = loc["range"]
-        s = _offset(d.text, d.starts, r["start"]["line"], r["start"]["character"], self.encoding)
-        e = _offset(d.text, d.starts, r["end"]["line"], r["end"]["character"], self.encoding)
-        m = re.compile(rf"(?<!\w){re.escape(last)}(?!\w)").search(d.text, s, max(e, s + 1))
-        return d, (m.start() if m else s)
+        loc = self._symbol_loc(matches[0], cache)
+        d = self._doc(loc.abspath)
+        return d, d.starts[loc.line - 1] + loc.col - 1
 
     def _contained(self, name: str) -> list[dict[str, Any]]:
         """Symbols `C.m` that workspace/symbol does not list (jdtls lists only types) or lists
@@ -1716,7 +1762,7 @@ class Server:
                 continue
             if not outside and not _path(loc["uri"]).startswith(self.root + os.sep):
                 continue
-            base = self._range_loc(loc["uri"], loc["range"], s, cache)
+            base = self._symbol_loc(s, cache)
             kind = _KINDS[s.get("kind", 1) - 1] if 0 < s.get("kind", 0) <= len(_KINDS) else "?"
             container = f"  ({s['containerName']})" if s.get("containerName") else ""
             out.append(dataclasses.replace(base, text=f"{kind} {s['name']}{container}"))
