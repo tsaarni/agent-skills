@@ -798,6 +798,32 @@ class WorkspaceEdit:
         return _Text(f"restored {len(self._files)} files")
 
 
+@dataclasses.dataclass
+class Action:
+    """A change that the server offers, such as a quick fix. edit() returns it as a
+    WorkspaceEdit, which is applied with apply()."""
+
+    title: str
+    kind: str
+    raw: dict[str, Any] = dataclasses.field(repr=False)
+    server: Server = dataclasses.field(repr=False)
+
+    def edit(self) -> WorkspaceEdit:
+        we = self.raw.get("edit")
+        if not we:
+            we = (self.server.request("codeAction/resolve", self.raw, timeout=60) or {}).get("edit")
+        if not we:
+            raise NotSupported(f"{self.title!r}: the server returned no edit for it")
+        return self.server._edit(we)
+
+
+class Actions(list):
+    """Actions; repr numbers them, so that actions[i] picks one."""
+
+    def __repr__(self) -> str:
+        return "\n".join(f"[{i}] {a.kind}: {a.title}" for i, a in enumerate(self)) or "(no actions)"
+
+
 def _notify(changed: dict[str, int]) -> None:
     """Tell running servers about files written outside them (1 created, 2 changed, 3 deleted)."""
     for srv in list(_servers.values()):
@@ -998,6 +1024,7 @@ class Server:
                     "documentChanges": True,
                     "resourceOperations": ["create", "rename", "delete"],
                 },
+                "fileOperations": {"willRename": True},
             },
             "textDocument": {
                 "synchronization": {"didSave": True},
@@ -1010,6 +1037,13 @@ class Server:
                 "hover": {"contentFormat": ["plaintext", "markdown"]},
                 "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
                 "callHierarchy": {},
+                "codeAction": {
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}
+                    },
+                    "dataSupport": True,
+                    "resolveSupport": {"properties": ["edit"]},
+                },
             },
         }
         result = self._request(
@@ -1318,8 +1352,21 @@ class Server:
                 snap[p] = st
         return snap
 
+    def _parents(self, paths: Iterable[str]) -> set[str]:
+        """The directories under the root that contain the files."""
+        out: set[str] = set()
+        for p in paths:
+            d = os.path.dirname(p)
+            while d.startswith(self.root + os.sep) and d not in out:
+                out.add(d)
+                d = os.path.dirname(d)
+        return out
+
     def _files_changed(self, changed: dict[str, int]) -> None:
-        events = []
+        # ty finds a new package only if it is told about the directory too.
+        new_dirs = self._parents(p for p, k in changed.items() if k == 1)
+        new_dirs -= self._parents(self._snap)
+        events = dict.fromkeys(sorted(new_dirs), 1)
         for p, kind in changed.items():
             st = _stat(p)
             if st is None:
@@ -1336,9 +1383,9 @@ class Server:
                     if text != d.text:
                         self._change(d, text, saved=True)
                     continue
-            events.append({"uri": _uri(p), "type": kind})
+            events[p] = kind
         if events:
-            self.notify("workspace/didChangeWatchedFiles", {"changes": events})
+            self._watched(events)
             self._written = True
 
     def sync(self, paths: Iterable[str] | None = None) -> str:
@@ -1738,16 +1785,29 @@ class Server:
 
     def callers(self, target: Any) -> Locations:
         """Call sites of the function at the target (incoming call hierarchy)."""
+        out, cache = Locations(), {}
+        for call in self._calls("incomingCalls", target):
+            frm = call["from"]
+            for r in call.get("fromRanges") or [frm["selectionRange"]]:
+                out.append(self._range_loc(frm["uri"], r, call, cache))
+        return out
+
+    def callees(self, target: Any, outside: bool = False) -> Locations:
+        """Definitions of the functions that the function at the target calls. Only files under
+        the root unless outside=True, which adds the standard library and dependencies."""
+        out, cache = Locations(), {}
+        for call in self._calls("outgoingCalls", target):
+            to = call["to"]
+            if outside or _path(to["uri"]).startswith(self.root + os.sep):
+                out.append(self._range_loc(to["uri"], to["selectionRange"], call, cache))
+        return out
+
+    def _calls(self, direction: str, target: Any) -> list[dict[str, Any]]:
         self._need("callHierarchyProvider")
         items = self.request("textDocument/prepareCallHierarchy", self._params(target)[2]) or []
-        out, cache = Locations(), {}
+        out = []
         for item in items:
-            for call in (
-                self.request("callHierarchy/incomingCalls", {"item": item}, timeout=120) or []
-            ):
-                frm = call["from"]
-                for r in call.get("fromRanges") or [frm["selectionRange"]]:
-                    out.append(self._range_loc(frm["uri"], r, call, cache))
+            out += self.request(f"callHierarchy/{direction}", {"item": item}, timeout=120) or []
         return out
 
     def symbols(self, query: str, outside: bool = False) -> Locations:
@@ -2011,6 +2071,96 @@ class Server:
                 out.append(x)
         return out
 
+    def actions(self, target: Any, only: str | None = None) -> Actions:
+        """What the server offers to change: quick fixes for a Diagnostic, fixes and refactorings
+        at another target, or for a path the source actions of the file, such as organizing the
+        imports. `only` is a kind, such as "quickfix" or "source.organizeImports"."""
+        self._need("codeActionProvider")
+        diags: list[dict[str, Any]] = []
+        if isinstance(target, Diagnostic):
+            d, rng = self._doc(target.abspath), target.raw["range"]
+            diags = [target.raw]
+        elif isinstance(target, str) and os.path.isfile(self._abs(target)):
+            self._refresh()
+            d = self._doc(target)
+            only = only or "source"
+            end = _position(d.text, d.starts, len(d.text), self.encoding)
+            rng = {"start": {"line": 0, "character": 0}, "end": end}
+        else:
+            d, _, params = self._params(target)
+            pos = params["position"]
+            rng = {"start": pos, "end": pos}
+            diags = [
+                x.raw
+                for x in self.diagnostics(d.path, min_severity="hint")
+                if x.raw["range"]["start"]["line"] <= pos["line"] <= x.raw["range"]["end"]["line"]
+            ]
+        res = self.request(
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": _uri(d.path)},
+                "range": rng,
+                "context": {"diagnostics": diags, **({"only": [only]} if only else {})},
+            },
+            timeout=60,
+        )
+        # The others only run a command, such as opening the documentation in a browser.
+        return Actions(
+            Action(a["title"], a.get("kind", ""), a, self)
+            for a in res or []
+            if (a.get("edit") or a.get("data") is not None) and not a.get("disabled")
+        )
+
+    def move(self, old: str, new: str) -> WorkspaceEdit:
+        """A WorkspaceEdit that moves a file or directory and updates the imports of it. gopls
+        does not offer this: rename the package instead."""
+        ops = (self.caps.get("workspace") or {}).get("fileOperations") or {}
+        if not ops.get("willRename"):
+            raise NotSupported(
+                f"{self.lang} server cannot update imports for a move; rename() the package"
+            )
+        src, dst = self._abs(old), self._abs(new)
+        if not os.path.exists(src):
+            raise FileNotFoundError(src)
+        self._refresh()
+        op = {"oldUri": _uri(src), "newUri": _uri(dst)}
+        we = self._will_rename(op, dst)
+        edit = self._edit(we or {})
+        edit._add_workspace_edit({"documentChanges": [{"kind": "rename", **op}]}, self.encoding)
+        return edit
+
+    def _will_rename(self, op: dict[str, str], dst: str) -> dict[str, Any] | None:
+        def ask() -> dict[str, Any] | None:
+            return self.request("workspace/willRenameFiles", {"files": [op]}, timeout=120)
+
+        new = sorted(d for d in self._parents([dst]) if not os.path.exists(d))
+        if self.lang != "java" or not dst.endswith(".java") or not new:
+            return ask()
+        # jdtls returns no edits for a package that does not exist, so it exists while we ask.
+        # jdtls notices the directory a moment after the event.
+        os.makedirs(new[-1])
+        try:
+            self._watched({d: 1 for d in new})
+            end = time.time() + 5
+            while not (we := ask()) and time.time() < end:
+                time.sleep(0.1)
+        finally:
+            for d in reversed(new):
+                os.rmdir(d)
+            self._watched({d: 3 for d in new})
+        if not we:
+            raise LspError(0, f"no edits for the new package of {dst}", "willRenameFiles")
+        return we
+
+    def _watched(self, kinds: dict[str, int]) -> None:
+        events = [{"uri": _uri(p), "type": k} for p, k in kinds.items()]
+        self.notify("workspace/didChangeWatchedFiles", {"changes": events})
+
+    def _edit(self, we: dict[str, Any]) -> WorkspaceEdit:
+        edit = WorkspaceEdit(self.root, we)
+        edit._add_workspace_edit(we, self.encoding)
+        return edit
+
     def rename(self, target: Any, new_name: str, *, text: bool = True) -> WorkspaceEdit:
         """A WorkspaceEdit with the server's rename edits. With text=True, `edit.leftovers` lists
         other whole-word occurrences of the old name (strings, comments, build files, docs,
@@ -2026,8 +2176,7 @@ class Server:
         we = self.request("textDocument/rename", {**params, "newName": new_name}, timeout=120)
         if not we:
             raise TargetNotFound(f"{target!r}: the server cannot rename this")
-        edit = WorkspaceEdit(self.root, we)
-        edit._add_workspace_edit(we, self.encoding)
+        edit = self._edit(we)
         edit._rename = (old, new_name)
         if text and old:
             hits = []

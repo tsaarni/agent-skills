@@ -20,6 +20,7 @@ lsp.references("Options.fromMap")        # Locations: path:line:col: line text
 lsp.definition("src/Use.java:greet")     # first "greet" in the file that is a symbol, not a comment or string
 lsp.implementations("src/Use.java:42:Service")   # on line 42; "path:42:7" is line 42, column 7
 lsp.callers(loc)                         # a Location from an earlier result works as a target too
+lsp.callees(t)                           # functions that t calls; outside=True adds those of libraries
 lsp.hover(t); lsp.symbols("Opt"); lsp.outline(path)
 lsp.diagnostics(path_or_paths, min_severity="error")    # no argument: everything published
 ```
@@ -36,9 +37,15 @@ edit.take(edit.leftovers.where(glob="**/META-INF/services/*"))   # text hits the
 edit.apply()                                     # StaleFile if a file changed since rename()
 lsp.diagnostics(refs.files(), min_severity="error")
 edit.undo()                                      # skips files edited after apply()
+
+edit = lsp.move("lib/a.ts", "src/a.ts")          # file or directory, with the imports of it; not for Go
+fixes = lsp.actions(diagnostic)                  # numbered quick fixes; also for a target or a file path
+edit = fixes[0].edit()                           # WorkspaceEdit
+lsp.actions(path, only="source.organizeImports")[0].edit().apply()   # not in ty
 ```
 
 - Only gopls reports errors in other files by itself; for the others pass the callers (`also=`, `diagnostics(paths)`).
+- In Go, move a package with `rename()` on its name in the `package` line.
 - `check()` cannot simulate a file move (a Java class rename): `apply()`, `diagnostics()`, `undo()`.
 - Leftovers (strings, comments, docs, build and config files) are never applied without `take()`; qualified names come first.
 - The server sees `apply()`, `undo()`, edits to open files, and git checkout/reset/stash. After your edit tool writes files the server has not opened: `lsp.sync()`.

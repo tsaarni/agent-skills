@@ -553,6 +553,160 @@ class TestImplementations(unittest.TestCase):
         self.check(files, "I", (d + "A.java", 2))
 
 
+class SmallProject:
+    """Tests that need code with errors or a layout that the fixtures do not have."""
+
+    files: dict = {}
+    broken = ""  # file with an unused import and a name without its import
+    fix = ""  # title of the action that imports the name
+    organize = "source.organizeImports"
+    outer = inner = ""  # outer calls inner
+    moves: tuple = ()
+
+    def setUp(self):
+        self.root = make_repo(self, self.files)
+        try:
+            self.srv = lsp.start(str(self.root), timeout=180)
+        except lsp.ServerMissing as e:
+            self.skipTest(str(e))
+        if self.srv.lang == "java":
+            self.addCleanup(shutil.rmtree, lsp._jdtls_cmd(self.srv.root)[-1], True)
+        self.addCleanup(self.srv.close)
+
+    def errors(self):
+        self.srv.sync()
+        files = [f for f in self.files if self.srv._lang_id(f) and (self.root / f).exists()]
+        return self.srv.diagnostics(files, min_severity="error")
+
+    def test_quick_fix(self):
+        errors = [e for e in self.errors() if e.path == self.broken]
+        fixes = [(e, a) for e in errors for a in self.srv.actions(e) if a.title == self.fix]
+        self.assertTrue(fixes, [(e, self.srv.actions(e)) for e in errors])
+        before = (self.root / self.broken).read_text()
+        error, action = fixes[0]
+        # The same action is offered at the place of the error.
+        at = f"{error.path}:{error.line}:{error.col}"
+        self.assertIn(self.fix, [a.title for a in self.srv.actions(at, only="quickfix")])
+        e = action.edit()
+        e.apply()
+        left = [x.message for x in self.errors() if x.path == self.broken]
+        self.assertNotIn(error.message, left)
+        e.undo()
+        self.assertEqual((self.root / self.broken).read_text(), before)
+
+    def test_organize_imports(self):
+        found = self.srv.actions(self.broken, only=self.organize)
+        if self.srv.lang == "python":
+            self.assertEqual(repr(found), "(no actions)")  # ty has none
+            return
+        self.assertIn("[0] source.organizeImports", repr(found))
+        found[0].edit().apply()
+        self.assertNotIn("unused", (self.root / self.broken).read_text())
+
+    def test_callees(self):
+        got = self.srv.callees(self.outer)
+        want = self.srv.definition(self.inner)
+        self.assertEqual([(x.path, x.line) for x in got], [(x.path, x.line) for x in want])
+        self.assertGreaterEqual(len(self.srv.callees(self.outer, outside=True)), 1)
+
+    def test_move(self):
+        if not self.moves:
+            with self.assertRaisesRegex(lsp.NotSupported, "rename"):
+                self.srv.move(self.broken, "x")
+            return
+        self.assertEqual([e.path for e in self.errors() if e.path != self.broken], [])
+        for old, new, user, text in self.moves:
+            e = self.srv.move(old, new)
+            e.apply()
+            self.assertFalse((self.root / old).exists())
+            self.assertIn(text, (self.root / user).read_text())
+            errors = self.srv.diagnostics(user, min_severity="error")
+            self.assertEqual(list(errors), [], (old, new))
+            e.undo()
+            self.assertEqual(git(self.root, "status", "--short"), "")
+            self.assertFalse((self.root / new).exists())
+        with self.assertRaises(FileNotFoundError):
+            self.srv.move("nope", "x")
+
+
+class TestSmallGo(SmallProject, unittest.TestCase):
+    broken, fix = "a.go", 'Add import:  "strings"'
+    outer, inner = "Outer", "Inner"
+    files = {
+        "go.mod": "module m\n\ngo 1.21\n",
+        "a.go": 'package m\n\nimport unused "os"\n\nvar X = strings.ToUpper("a")\n',
+        "b.go": 'package m\n\nimport "fmt"\n\nfunc Outer() { fmt.Println(Inner()) }\n\n'
+        "func Inner() int { return 1 }\n",
+    }
+
+
+class TestSmallPython(SmallProject, unittest.TestCase):
+    broken, fix = "a.py", "import pkg.mod.Thing"
+    outer, inner = "outer", "inner"
+    files = {
+        "pyproject.toml": "[project]\nname = 'x'\nversion = '0'\n",
+        "pkg/__init__.py": "",
+        "pkg/mod.py": "class Thing: ...\n",
+        "a.py": "x = Thing()\n",
+        "b.py": "from pkg.mod import Thing\n\ndef outer(): return len(inner()), Thing()\n\n"
+        "def inner() -> str: return ''\n",
+    }
+    moves = (
+        ("pkg/mod.py", "pkg/new.py", "b.py", "from pkg.new import Thing"),
+        ("pkg", "lib", "b.py", "from lib.mod import Thing"),
+    )
+
+    def test_callees(self):
+        got = [(x.path, x.line) for x in self.srv.callees(self.outer)]
+        self.assertIn(("b.py", 5), got)
+
+
+class TestSmallTypeScript(SmallProject, unittest.TestCase):
+    broken, fix = "a.ts", 'Add import from "./lib/other"'
+    outer, inner = "outer", "inner"
+    files = {
+        "tsconfig.json": '{"compilerOptions": {"module": "esnext", "moduleResolution": "bundler"}}',
+        "lib/mod.ts": "export class Thing {}\nexport const unused = 1;\n",
+        "a.ts": 'import { unused } from "./lib/mod";\nimport { inner } from "./b";\n'
+        "inner();\nnew Other();\n",
+        "b.ts": 'import { Thing } from "./lib/mod";\nexport const t = new Thing();\n'
+        "export function outer() { return String(inner()); }\n"
+        "export function inner() { return 1; }\n",
+        "lib/other.ts": "export class Other {}\n",
+    }
+    moves = (
+        ("lib/mod.ts", "lib/new.ts", "b.ts", '"./lib/new"'),
+        ("lib", "src/lib", "b.ts", '"./src/lib/mod"'),
+    )
+
+
+class TestSmallJava(SmallProject, unittest.TestCase):
+    broken, fix = "src/main/java/d/A.java", "Import 'List' (java.util)"
+    outer, inner = "B.outer", "B.inner"
+    files = {
+        "pom.xml": (HERE / "lsp-fixtures/java/pom.xml").read_text(),
+        "src/main/java/d/A.java": "package d;\nimport java.util.Map; // unused\n"
+        "public class A { List<String> f() { return null; } }\n",
+        "src/main/java/d/B.java": "package d;\npublic class B {\n"
+        "  String outer() { return String.valueOf(inner()); }\n  int inner() { return 1; }\n}\n",
+        "src/main/java/e/E.java": "package e;\npublic class E {}\n",
+        "src/main/java/u/U.java": "package u;\nimport d.B;\npublic class U { B b; }\n",
+    }
+    moves = tuple(
+        (f"src/main/java/{old}", f"src/main/java/{new}", "src/main/java/u/U.java", text)
+        for old, new, text in (
+            ("d/B.java", "e/B.java", "import e.B;"),
+            ("d/B.java", "x/y/B.java", "import x.y.B;"),  # a new package
+            ("d/B.java", "d/C.java", "{ C b; }"),
+            ("d", "f", "import f.B;"),
+        )
+    )
+
+    def test_organize_imports(self):
+        self.srv.actions(self.broken, only=self.organize)[0].edit().apply()
+        self.assertNotIn("java.util.Map", (self.root / self.broken).read_text())
+
+
 class TestCrash(unittest.TestCase):
     def test_start_again_after_a_crash(self):
         code = "package m\n\ntype T int\n"
