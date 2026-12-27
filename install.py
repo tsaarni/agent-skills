@@ -71,11 +71,16 @@ def main() -> None:
             regular_skills.append(skill)
 
     # Agents that honor disable-model-invocation: true get all skills.
-    for dest in [HOME / ".copilot/skills", HOME / ".claude/skills", HOME / ".pi/agent/skills"]:
+    for dest in [
+        HOME / ".copilot/skills",
+        HOME / ".claude/skills",
+        HOME / ".pi/agent/skills",
+        HOME / ".gemini/config/skills",
+    ]:
         link_skills(dest, all_skills)
 
     # Agents that would auto-activate prompt skills get regular skills only + native prompts.
-    for dest in [HOME / ".kiro/skills", HOME / ".gemini/skills", HOME / ".gemini/config/skills"]:
+    for dest in [HOME / ".kiro/skills", HOME / ".gemini/skills"]:
         link_skills(dest, regular_skills)
     install_prompts(prompt_skills)
 
