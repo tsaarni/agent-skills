@@ -87,7 +87,10 @@
       "command(regex:^brew\\s+(list|info|search|deps|services\\s+list|--version)\\b.*)",
       "command(golangci-lint)",
       "command(gofmt)",
-      "command(regex:^npm\\s+(list|ls|view|info|show|search|outdated|root|prefix|bin|explain|why|config\\s+(list|get)|--version|-v)\\b.*)"
+      "command(regex:^npm\\s+(list|ls|view|info|show|search|outdated|root|prefix|bin|explain|why|config\\s+(list|get)|--version|-v)\\b.*)",
+      "command(pysess)",
+      "command(uvx)",
+      "command(cl65)"
     ]
   },
   "screenBuffer": "never",
