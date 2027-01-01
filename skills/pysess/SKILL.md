@@ -35,9 +35,6 @@ curl -s http://127.0.0.1:54321/hello
 # 4. Come back to the session and inspect captured state (trailing expressions auto-print and bind to `_`)
 #    Completed background output ("handled request from ...") is flushed automatically!
 pysess exec web -c "req.splitlines()[0]"
-
-# 5. Clean up when done
-pysess kill web
 ```
 
 ## Rules
@@ -65,7 +62,8 @@ pysess kill web
 - Output written after the last reply, by a background step, thread, or process, appears in the next `exec` or `wait`: redirect noisy processes (`stdout=subprocess.DEVNULL` or a log file).
 - The working directory is fixed when the session is created; use absolute paths.
 - Sessions exit after 1 hour without activity (`PYSESS_IDLE_TIMEOUT`; in a session `pysess.idle_timeout(14400)`), and all state is lost.
-- `pysess ps [<id>]` shows sessions, blocked locations, variables, and venv packages; `pysess kill <id>` or `pysess kill --all` cleans up.
+- Keep a session while a follow-up could use its state; kill it when it holds ports or much memory that nobody needs any more.
+- `pysess ps [<id>]` shows sessions, blocked locations, variables, and venv packages; `pysess kill <id>` ends one.
 
 ## Patterns
 
