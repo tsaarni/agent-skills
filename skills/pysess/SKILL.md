@@ -60,6 +60,8 @@ pysess kill web
 - A step that raises, or `exec` on a session with a running step (`busy`, the code does not run), exits with code 1. Variables assigned before an error stay defined, so re-run only the failed part.
 - `new` and `exec` wait until the step finishes or `-t SEC` expires (default 10; `wait` 30); then the step keeps running in the background. Set `-t` above the expected duration to get the result in one call, and your shell tool's timeout above `-t`.
 - Keep setup that returns a value out of a `-d` step. `pysess wait <id>` (`-t 0` to poll) or `pysess cancel <id>` (`KeyboardInterrupt`) a running step.
+- `wait` returns when the first of them ends, the running step or a `bg` call: start a `bg` call in a short step of its own, or `wait` again.
+- A failed `bg` call shows only its exception, and `wait` still exits with code 0: keep the `Future` (`job = pysess.bg(...)`) and call `job.result()` for the traceback.
 - Output written after the last reply, by a background step, thread, or process, appears in the next `exec` or `wait`: redirect noisy processes (`stdout=subprocess.DEVNULL` or a log file).
 - The working directory is fixed when the session is created; use absolute paths.
 - Sessions exit after 1 hour without activity (`PYSESS_IDLE_TIMEOUT`; in a session `pysess.idle_timeout(14400)`), and all state is lost.
@@ -74,7 +76,18 @@ pysess new -n dbg -c 'pysess.import_file("/tmp/work/setup.py")'  # binds module 
 pysess exec dbg -c 'client = setup.Client("localhost:5005")'
 ```
 
-After editing the file, import it again: session variables stay, but objects of classes from the file keep their old methods, so recreate them. A reload reruns top-level code, so guard servers and threads: `if "srv" not in globals(): srv = ...`. The same commands recreate the session after `kill` or an idle exit. `name="s"` binds the module as `s`; `pysess exec dbg FILE` runs a file in the session's namespace instead.
+After editing the file, import it again: session variables stay, but objects of classes from the file keep their old methods, so recreate them. A reload reruns top-level code, so guard servers and threads: `if "srv" not in globals(): srv = ...`. The same commands recreate the session after `kill` or an idle exit. `name="s"` binds the module as `s`; a folder with an `__init__.py` works like a file, as a package (after editing, import it and its submodules again); `pysess exec dbg FILE` runs a file in the session's namespace instead.
+
+Spread work over processes with functions from a file in a directory on `sys.path`; a function typed into the session ends in `BrokenProcessPool`:
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+import work  # work.py
+pool = ProcessPoolExecutor()
+results = list(pool.map(work.render, jobs))
+```
+
+After changing `work.py`, call `pool.shutdown()`, reload the module, and create the pool again; its processes keep the old code. Also recreate objects, lambdas, and default arguments that hold old classes (`PicklingError: ... not the same object`).
 
 Keep the session free while a call blocks, such as a request held at a debugger breakpoint:
 
@@ -118,6 +131,6 @@ def cmd(line, prompt=r"\S+\[\d+\] $|> $", timeout=10):
 ## Installing packages
 - Never `pip install` into the user's Python. In the session, run `pysess.venv.install("pkg", ...)` with `-t 60` or more; it installs into a private venv deleted when the session ends.
 - The session does not see the system or user Python's packages: `python3 -c "import pkg"` working in bash does not mean it imports in the session.
-- To reuse packages across sessions, call `pysess.venv.use("<name>")` before `install(...)`: the shared venv is kept until removed (`pysess venv ls`, `pysess venv rm <name>`), and changing it affects every session using it.
+- To reuse packages across sessions, call `pysess.venv.use("<name>")` before `install(...)`: the shared venv is kept until removed (`pysess venv ls`, `pysess venv rm <name>`), and changing it affects every session using it. `use()` attaches an existing venv of that name without notice: run `pysess venv ls` first, or choose a specific name.
 - Switch venvs before importing from them: imported modules stay loaded after `detach()` or `use()`. More in `help(pysess.venv)`.
 - `sys.executable` stays the pysess interpreter; for subprocesses use `python` from `PATH`, which is the venv's.
